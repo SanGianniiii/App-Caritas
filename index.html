@@ -145,6 +145,7 @@ import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/13.1.0
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
 import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {firstSlot,romeNow,slotsOverlap} from "./agenda.mjs";
+import {templates,fillReminder,reminderLink} from "./promemoria.mjs";
 import {sheetGroups,sheetPdf} from "./scheda.mjs";
 const firebaseConfig={apiKey:"AIzaSyBrplLi9zyOBDRo1WmE1tLlfXQeCZcn3vg",authDomain:"caritas-app-c3085.firebaseapp.com",projectId:"caritas-app-c3085",storageBucket:"caritas-app-c3085.firebasestorage.app",messagingSenderId:"75509924852",appId:"1:75509924852:web:a27e6eacaf50777271efa1"};
 const fbApp=initializeApp(firebaseConfig),fbAuth=getAuth(fbApp);
@@ -728,7 +729,7 @@ function renderUtenti(host){
 function roleOpts(){return Object.keys(ROLES).map(k=>`<option value="${k}">${esc(ROLES[k].l)}</option>`).join('')}
 function userForm(id){
   const old=id?DB.get('utenti',id):null;
-  const fields=[F('username','Nome utente (es. mario.rossi) oppure email','text',{req:1}),F('nome','Nome','text'),F('cognome','Cognome','text'),F('ruolo','Ruolo / livello di accesso','select',{o:Object.keys(ROLES),req:1})];
+  const fields=[F('username','Nome utente (es. mario.rossi) oppure email','text',{req:1}),F('nome','Nome','text'),F('cognome','Cognome','text'),F('telefono','Telefono per promemoria','tel'),F('email','Email per promemoria','email'),F('ruolo','Ruolo / livello di accesso','select',{o:Object.keys(ROLES),req:1})];
   if(!old)fields.push(F('password','Password iniziale (min. 8 caratteri)','text',{req:1}));else fields.push(F('attivo','Utente attivo','check'));
   const ov=openForm({title:old?'Modifica utente':'Nuovo utente',fields,values:old?Object.assign({},old):{password:genPw(),ruolo:'volontario'},
     hook(form){
@@ -741,7 +742,7 @@ function userForm(id){
         if(old.id===Auth.user.id&&(!o.attivo||o.ruolo!=='admin'))return'Non puoi disattivarti o toglierti il ruolo di amministratore.';
         const admins=DB.all('utenti').filter(u=>u.attivo&&u.ruolo==='admin'&&u.id!==old.id).length;
         if(!admins&&(!o.attivo||o.ruolo!=='admin'))return'Deve restare almeno un amministratore attivo.';
-        DB.update('utenti',old.id,{nome:o.nome,cognome:o.cognome,ruolo:o.ruolo,attivo:o.attivo});
+        DB.update('utenti',old.id,{nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,attivo:o.attivo});
       }else{
         const u=o.username.trim().toLowerCase();
         if(!(u.includes('@')?/^[^\s@]+@[^\s@]+\.[^\s@]+$/:/^[a-z0-9._-]{3,40}$/).test(u))return'Nome utente non valido (3-40 caratteri: minuscole, numeri . _ -) oppure email non valida.';
@@ -751,7 +752,7 @@ function userForm(id){
         try{cr=await createUserWithEmailAndPassword(getAuth(sec),toEmail(u),o.password);await signOut(getAuth(sec))}
         catch(x){return x.code==='auth/email-already-in-use'?'Esiste già un account con questo nome utente (eliminalo prima da Firebase → Authentication).':'Creazione non riuscita ('+x.code+')'}
         finally{deleteApp(sec)}
-        DB.add('utenti',{id:cr.user.uid,username:u,nome:o.nome,cognome:o.cognome,ruolo:o.ruolo,attivo:true,mustChange:true});
+        DB.add('utenti',{id:cr.user.uid,username:u,nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,attivo:true,mustChange:true});
         await UI.ok('',{title:'Utente creato',html:`<p>Comunica queste credenziali all'interessato: dovrà cambiare la password al primo accesso.</p><div class="cred">Nome utente<br><code>${esc(u)}</code><br><br>Password iniziale<br><code>${esc(o.password)}</code></div>`,copy:`Nome utente: ${u}\nPassword iniziale: ${o.password}`,ok:'Ho annotato le credenziali'});
       }
       refresh();
@@ -855,7 +856,7 @@ function refresh(){
   if(m.id==='inventario')return renderInventario(main);
   if(m.id==='utenti')return renderUtenti(main);
   if(m.id==='audit')return renderAudit(main);
-  if(m.id==='impostazioni'){renderImpostazioni(main);return adminAgenda(main)}
+  if(m.id==='impostazioni'){renderImpostazioni(main);adminAgenda(main);return adminReminders(main)}
   if(m.id==='agenda'&&(front()||role()==='ascolto'))return renderAgenda(main);
   const secs=m.secs;const cur=secs.includes(state.sec[m.id])?state.sec[m.id]:secs[0];
   main.innerHTML=`<h2>${esc(m.l)}</h2><div id="alerts"></div>${secs.length>1?`<div class="tabs">${secs.map(s=>`<button data-s="${s}" class="${s===cur?'on':''}">${esc(SEC_LABEL[s])}</button>`).join('')}</div>`:''}<div id="sec"></div>`;
@@ -884,7 +885,7 @@ function openIntake(id,onSaved){
   const base=id?DB.get('persone',id):null;
   if(id&&!base)return;
   const old=base?fullSheet(base):null;
-  openForm({title:old?'Modifica scheda persona':'Nuova persona',fields:sheetFields,wide:true,
+  openForm({title:old?'Modifica scheda persona':'Nuova persona',fields:[...sheetFields,F('emailPromemoria','Email per promemoria','email',{group:'Recapiti per appuntamenti'})],wide:true,
     values:old||{primoContatto:romeNow().slice(0,10),operatoreCaritas:([Auth.user.nome,Auth.user.cognome].filter(Boolean).join(' ')||Auth.user.username),nucleo:1},
     onSave:async values=>{
       if(sheetFields.some(f=>f.t==='number'&&values[f.k]!==''&&(!Number.isInteger(values[f.k])||values[f.k]<0)))return 'Inserisci quantità intere maggiori o uguali a zero.';
@@ -930,8 +931,8 @@ function openIntake(id,onSaved){
       Audit.log(old?'modifica':'crea','persone',ref.id);
       refresh();
       if(onSaved)onSaved(complete);
-      else if(old)showIntakePdf(complete);
-      else openScheduler({persona:ref.id},()=>showIntakePdf(complete),()=>showIntakePdf(complete));
+      else if(old)openIntakeDetails(ref.id);
+      else openScheduler({persona:ref.id,fissaPersona:true},null,()=>showIntakePdf(complete),()=>showIntakePdf(complete));
     }});
 }
 
@@ -954,7 +955,7 @@ function openIntakeDetails(id){
     catch(e){werr(e)}
   };
   const book=$('[data-book]',ov);
-  if(book)book.onclick=()=>{ov.remove();openScheduler({persona:id},()=>showIntakePdf(p),()=>openIntakeDetails(id));};
+  if(book)book.onclick=()=>{ov.remove();openScheduler({persona:id},null,()=>openIntakeDetails(id));};
 }
 
 async function showIntakePdf(p){
@@ -971,7 +972,7 @@ async function showIntakePdf(p){
   $('[data-c]',ov).onclick=close;
   $('[data-sheet]',ov).onclick=()=>{close();openIntakeDetails(p.id)};
   const mod=$('[data-mod]',ov);
-  if(mod)mod.onclick=()=>{close();openIntake(p.id)};
+  if(mod)mod.onclick=()=>{close();openIntake(p.id,showIntakePdf)};
   try{
     const blob=await sheetPdf(p,sheetValue);
     if(!ov.isConnected)return;
@@ -1031,7 +1032,7 @@ async function updateAgendaRecord(id,patch){
   return record;
 }
 function sameSlot(a,b){return a&&b&&['data','ora','operatore','durata'].every(key=>a[key]===b[key])}
-function openScheduler(prefill={},after,onCancel){
+function openScheduler(prefill={},after,onCancel,afterReminder){
   const ov=modal(`<h3>Nuovo appuntamento</h3>
     <form><div class="grid">${fieldHTML(F('persona','Persona','ref',{ref:'persone',req:1}),prefill.persona)}
     <div><label for="agenda-operatore">Preferenza operatore</label><select id="agenda-operatore"><option value="">Primo operatore disponibile</option>
@@ -1039,6 +1040,7 @@ function openScheduler(prefill={},after,onCancel){
     <p role="status" data-slot></p><div class="actions"><button type="button" class="btn ghost" data-retry>Verifica disponibilità</button>
     <button class="btn" data-submit disabled>Salva appuntamento</button></div></form>`,true);
   const form=$('form',ov),person=$('#f_persona',ov),operator=$('#agenda-operatore',ov),status=$('[data-slot]',ov),submit=$('[data-submit]',ov);
+  person.disabled=Boolean(prefill.fissaPersona);
   let slot,revision=0,saving=false;
   const present=()=>{status.textContent=slot?`${fmt(slot.data)} alle ${slot.ora} · ${label('utenti',slot.operatore)} · ${slot.durata} min`:'Nessuna fascia libera per la selezione. Verifica le disponibilità del Centro Ascolto.';submit.disabled=!slot||!person.value};
   async function suggest(){
@@ -1080,9 +1082,10 @@ function openScheduler(prefill={},after,onCancel){
       if(!DB.get('appuntamenti',ref.id))DB.all('appuntamenti').push(result.rec);
       Audit.log('crea','appuntamenti',ref.id);
       ov.remove();state.agendaPersona=selected;refresh();toast('Appuntamento salvato');
-      if(after)after(result.rec);else if(front())showIntakePdf(fullSheet(DB.get('persone',selected)));
+      if(after)after(result.rec);
+      openReminder(result.rec,afterReminder);
     }catch(e){status.textContent=e.message==='persona-assente'?'La persona selezionata non esiste più.':'Salvataggio non riuscito. Verifica la connessione e riprova.'}
-    finally{saving=false;controls.forEach(el=>el.disabled=false);submit.disabled=!slot||!person.value;}
+    finally{saving=false;controls.forEach(el=>el.disabled=false);person.disabled=Boolean(prefill.fissaPersona);submit.disabled=!slot||!person.value;}
   };
   suggest();
 }
@@ -1143,6 +1146,93 @@ function adminAgenda(host){
     if(!await UI.confirm('Rimuovere questa fascia? Gli appuntamenti già fissati restano in agenda.',{title:'Rimuovi disponibilità',ok:'Rimuovi'}))return;
     try{await changeWindow(doc(fs,'disponibilitaAscolto',b.dataset.remove));toast('Disponibilità rimossa')}catch(err){werr(err)}
   });
+}
+
+function openReminder(appointment,onClose){
+  const person=DB.get('persone',appointment.persona)||{};
+  const profile=DB.get('schedeAssistiti',appointment.persona)||{};
+  const operator=DB.get('utenti',appointment.operatore)||{};
+  const fullName=u=>[u.nome,u.cognome].filter(Boolean).join(' ');
+  const values={nome:person.nome,cognome:person.cognome,data:fmt(appointment.data),ora:appointment.ora,
+    operatore:fullName(operator)||operator.username,durata:appointment.durata};
+  const config=DB.get('configCaritas','modelliPromemoria')||{};
+  const channels={whatsapp:'WhatsApp',sms:'SMS',email:'Email'};
+  const contacts={
+    persona:{phone:person.telefono||'',email:profile.emailPromemoria||person.email||''},
+    operatore:{phone:operator.telefono||'',email:operator.email||operator.username||''},
+  };
+  if(!reminderLink('email',contacts.operatore.email,'prova'))contacts.operatore.email='';
+  const drafts=Object.fromEntries(Object.keys(contacts).map(key=>[key,fillReminder(config[key]||templates[key],values)]));
+  const recipientNames={persona:fullName(person)||'Persona assistita',operatore:fullName(operator)||'Operatore assegnato'};
+  let step='persona';
+  const ov=modal(`<h3>Promemoria appuntamento</h3><p>${esc(values.data)} alle ${esc(values.ora)} · ${esc(recipientNames.operatore)}</p>
+    <p data-recipient></p><div class="grid">
+    <div><label for="reminder-channel">Canale</label><select id="reminder-channel">${Object.entries(channels).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></div>
+    <div><label for="reminder-contact" data-contact-label>Recapito</label><input id="reminder-contact" autocomplete="off"></div>
+    <div class="full"><label for="reminder-body">Messaggio</label><textarea id="reminder-body" rows="5"></textarea></div></div>
+    <p role="status" data-feedback></p>
+    <div class="actions"><a class="btn" data-send>Invia su WhatsApp</a><button type="button" class="btn ghost" data-next>Passa all’operatore</button></div>`,true);
+  const channel=$('#reminder-channel',ov),contact=$('#reminder-contact',ov),body=$('#reminder-body',ov);
+  const send=$('[data-send]',ov),next=$('[data-next]',ov),close=$('[data-c]',ov),feedback=$('[data-feedback]',ov);
+  const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  const key=()=>channel.value==='email'?'email':'phone';
+  const isWhatsApp=()=>channel.value==='whatsapp';
+  function updateLink(){
+    const href=reminderLink(channel.value,contact.value,body.value,ios);
+    send.textContent=isWhatsApp()?'Invia su WhatsApp':channel.value==='sms'?'Apri SMS':'Apri email';
+    if(href)send.href=href;else send.removeAttribute('href');
+    send.setAttribute('aria-disabled',String(!href));
+    send.style.opacity=href?'1':'.55';
+    send.target=isWhatsApp()?'_blank':'_self';send.rel='noopener noreferrer';
+  }
+  function showContact(){
+    const email=key()==='email';
+    contact.type=email?'email':'tel';
+    $('[data-contact-label]',ov).textContent=email?'Indirizzo email':'Numero di telefono';
+    contact.value=contacts[step][key()];
+    feedback.textContent='';
+    updateLink();
+  }
+  function showStep(){
+    const personStep=step==='persona';
+    $('[data-recipient]',ov).textContent=(personStep?'1 di 2 · Persona · ':'2 di 2 · Operatore · ')+recipientNames[step];
+    body.value=drafts[step];
+    next.hidden=!personStep;
+    if(personStep)next.textContent='Salta e passa all’operatore';
+    showContact();
+  }
+  contact.oninput=()=>{contacts[step][key()]=contact.value;updateLink()};
+  body.oninput=()=>{drafts[step]=body.value;updateLink()};
+  channel.onchange=showContact;
+  send.onclick=e=>{
+    if(!send.hasAttribute('href')){e.preventDefault();feedback.textContent='Inserisci un recapito valido e scrivi il messaggio.';return}
+    if(step==='persona')next.textContent='Passa all’operatore';
+    feedback.textContent='Conferma l’invio nell’app che si apre.'+(step==='persona'?' Poi torna qui e passa all’operatore.':'');
+  };
+  next.onclick=()=>{step='operatore';showStep()};
+  close.textContent=onClose?'Vai al PDF':'Chiudi';
+  close.onclick=()=>{ov.remove();if(onClose)onClose()};
+  showStep();
+}
+
+function adminReminders(host){
+  const section=document.createElement('section');
+  section.className='panel';
+  const current=DB.get('configCaritas','modelliPromemoria')||{};
+  section.innerHTML=`<h3>Modelli promemoria appuntamenti</h3>
+    <p>Variabili disponibili: <code>{nome}</code>, <code>{cognome}</code>, <code>{data}</code>, <code>{ora}</code>, <code>{operatore}</code>, <code>{durata}</code>.</p>
+    <form><div class="grid">
+    ${Object.entries(templates).map(([key,value])=>`<div class="full"><label for="reminder-${key}">${key==='persona'?'Messaggio alla persona':'Messaggio all’operatore'}</label><textarea required maxlength="2000" rows="3" id="reminder-${key}">${esc(current[key]||value)}</textarea></div>`).join('')}
+    </div><button class="btn">Salva modelli</button></form>`;
+  host.prepend(section);
+  $('form',section).onsubmit=async e=>{
+    e.preventDefault();
+    const settings=Object.fromEntries(Object.keys(templates).map(key=>[key,$('#reminder-'+key,section).value.trim()]));
+    if(Object.values(settings).some(value=>!value)){toast('Compila entrambi i messaggi');return}
+    const button=$('button',section);button.disabled=true;
+    try{await setDoc(doc(fs,'configCaritas','modelliPromemoria'),settings);toast('Modelli salvati')}
+    catch(err){werr(err)}finally{button.disabled=false}
+  };
 }
 
 window.logoFail=logoFail;
