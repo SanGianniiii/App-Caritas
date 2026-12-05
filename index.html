@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#8f1a1e">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.webp">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Caritas">
@@ -143,10 +143,12 @@ header.top{padding-top:calc(8px + env(safe-area-inset-top))}
 <script type="module">
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
-import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,setDoc,deleteDoc,getDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
+import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
+import {firstSlot,romeNow,slotsOverlap} from "./agenda.mjs";
+import {sheetGroups,sheetPdf} from "./scheda.mjs";
 const firebaseConfig={apiKey:"AIzaSyBrplLi9zyOBDRo1WmE1tLlfXQeCZcn3vg",authDomain:"caritas-app-c3085.firebaseapp.com",projectId:"caritas-app-c3085",storageBucket:"caritas-app-c3085.firebasestorage.app",messagingSenderId:"75509924852",appId:"1:75509924852:web:a27e6eacaf50777271efa1"};
 const fbApp=initializeApp(firebaseConfig),fbAuth=getAuth(fbApp);
-const fs=initializeFirestore(fbApp,{localCache:persistentLocalCache({tabManager:persistentMultipleTabManager()})});
+const fs=initializeFirestore(fbApp,{localCache:memoryLocalCache()});
 'use strict';
 /* =====================================================================
    UTILITÀ
@@ -189,7 +191,7 @@ function download(name,content,type){const b=new Blob([content],{type:type||'tex
    Oggi: localStorage del browser. Per passare a Firebase/altro database
    basta riscrivere load(), save() e i metodi sotto mantenendo le stesse firme.
    ===================================================================== */
-const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti'];
+const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti'];
 const clean=o=>JSON.parse(JSON.stringify(o));
 const werr=e=>{console.error(e);toast('Salvataggio non riuscito (permessi o connessione)')};
 let rtm;function softRefresh(){clearTimeout(rtm);rtm=setTimeout(()=>{const a=document.activeElement;if(!Auth.user||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;refresh()},250)}
@@ -202,7 +204,7 @@ const DB={
   update(c,id,p){const o=this.get(c,id);if(!o)return null;Object.assign(o,p,{modificatoIl:new Date().toISOString(),modificatoDa:Auth.user?Auth.user.username:'sistema'});this.put(c,o);Audit.log('modifica',c,id);return o},
   remove(c,id){const a=this.all(c),i=a.findIndex(x=>x.id===id);if(i>=0){a.splice(i,1);deleteDoc(doc(fs,c,id)).catch(werr);Audit.log('elimina',c,id)}},
   save(){},
-  importAll(d){for(const c of COLLS){if(c==='utenti'||c==='audit')continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
+  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
   start(){const first=new Set();return Promise.all(COLLS.map(c=>new Promise(res=>{
     this.unsubs.push(onSnapshot(collection(fs,c),s=>{
       this.data[c]=s.docs.map(d=>Object.assign(d.data(),{id:d.id}));
@@ -221,7 +223,7 @@ const Auth={user:null,msg:'',
   logout(){Audit.log('logout','utenti',this.user&&this.user.id);return signOut(fbAuth)}
 };
 onAuthStateChanged(fbAuth,async u=>{
-  if(!u){Auth.user=null;DB.stop();showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
+  if(!u){Auth.user=null;DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
   try{
     const s=await getDoc(doc(fs,'utenti',u.uid));
     if(!s.exists()||s.data().attivo===false){Auth.msg="Account non abilitato. Contatta l'amministratore.";await signOut(fbAuth);return}
@@ -238,7 +240,7 @@ const ROLES={
   admin:{l:'Amministratore',mods:ALLMODS},
   parroco:{l:'Parroco / Supervisione',mods:['dashboard','equipe','report','audit']},
   coordinatore:{l:'Coordinatore Caritas',mods:['dashboard','persone','richieste','agenda','colloqui','comunicazioni','magazzino','distribuzioni','inventario','volontari','formazione','donatori','eventi','rete','equipe','report','audit']},
-  frontoffice:{l:'Front Office',mods:['dashboard','persone','richieste','agenda','comunicazioni']},
+  frontoffice:{l:'Front Office',mods:['persone','agenda']},
   ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','persone','richieste','agenda','colloqui','rete','comunicazioni']},
   magazzino:{l:'Responsabile magazzino',mods:['dashboard','magazzino','distribuzioni','inventario']},
   respvol:{l:'Responsabile volontari',mods:['dashboard','volontari','formazione']},
@@ -277,7 +279,7 @@ const isStaffAdmin=()=>['admin','coordinatore'].includes(role());
 const F=(k,l,t,x)=>Object.assign({k,l,t:t||'text'},x||{});
 const OPT={
   percorso:['Accogliere','Ascoltare','Conoscere','Accompagnare','Valorizzare','Coinvolgere'],
-  pratica:['Aperta','In corso','Chiusa'],
+  pratica:['Programmato','Aperta','In corso','Chiusa'],
   canale:['Di persona','Telefono','Digitale'],
   prio:['Ordinaria','Urgente'],
   reqstato:['Aperta','Presa in carico','Appuntamento fissato','Chiusa'],
@@ -337,7 +339,7 @@ const S={
   fields:[F('persona','Persona','ref',{ref:'persone',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('operatore','Operatore','ref',{ref:'utenti',def:'__me',list:1}),
    F('bisogni','Bisogni emersi','textarea'),F('capacita','Capacità e talenti','textarea'),F('valutazione','Valutazione','textarea'),
    F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data follow-up','date',{list:1}),F('followUpFatto','Follow-up svolto','check')],
-  after(r){const p=DB.get('persone',r.persona);if(!p)return;const patch={};if(r.esito==='Chiusura')patch.statoPratica='Chiusa';else if(p.statoPratica==='Aperta')patch.statoPratica='In corso';if(p.percorso==='Accogliere')patch.percorso='Ascoltare';if(Object.keys(patch).length)DB.update('persone',p.id,patch)}},
+  after(r){const p=DB.get('persone',r.persona);if(!p)return;const patch={};if(r.esito==='Chiusura')patch.statoPratica='Chiusa';else if(['Aperta','Programmato'].includes(p.statoPratica))patch.statoPratica='In corso';if(p.percorso==='Accogliere')patch.percorso='Ascoltare';if(Object.keys(patch).length)DB.update('persone',p.id,patch)}},
  comunicazioni:{title:'Comunicazioni inviate',sing:'comunicazione',sort:'data',
   fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('persona','Destinatario','ref',{ref:'persone',list:1}),F('canale','Canale','select',{o:OPT.canaleout,list:1}),F('tipo','Tipo (compila il testo)','select',{o:OPT.tipocom,list:1,req:1}),F('testo','Testo','textarea')],
   hook(form){const t=$('#f_tipo',form),x=$('#f_testo',form),p=$('#f_persona',form);t.addEventListener('change',()=>{if(!x.value.trim()&&TPL[t.value]){const pr=DB.get('persone',p.value);x.value=TPL[t.value].replace('{nome}',pr?pr.nome:'')}})},
@@ -427,7 +429,7 @@ const tone=v=>{v=String(v||'');if(/Urgente|Mancat|Annullat|Assente|Esaurit|Cessa
 /* =====================================================================
    FORM GENERICI
    ===================================================================== */
-function visibleFields(sc){return sc.fields.filter(f=>!f.roles||f.roles.includes(role()))}
+function visibleFields(sc){return sc.fields.filter(f=>(!f.roles||f.roles.includes(role()))&&!(front()&&sc===S.persone&&['statoPratica','percorso'].includes(f.k)))}
 function refOptions(c){
   let rows=DB.all(c);if(c==='utenti')rows=rows.filter(u=>u.attivo);
   return rows.map(r=>({id:r.id,l:label(c,r.id)})).sort((a,b)=>a.l.localeCompare(b.l,'it'));
@@ -470,7 +472,7 @@ function readForm(fields,form){
 function openForm({title,fields,values,onSave,hook,wide}){
   values=values||{};
   const ov=document.createElement('div');ov.className='overlay';
-  ov.innerHTML=`<div class="modal${wide?' wide':''}"><h3>${esc(title)}</h3><form autocomplete="off"><div class="grid">${fields.map(f=>fieldHTML(f,values[f.k])).join('')}</div><div class="err"></div><div class="actions"><button type="button" class="btn ghost" data-c>Annulla</button><button class="btn">Salva</button></div></form></div>`;
+  ov.innerHTML=`<div class="modal${wide?' wide':''}"><h3>${esc(title)}</h3><form autocomplete="off"><div class="grid">${fields.map((f,i)=>(f.group&&f.group!==fields[i-1]?.group?`<h4 class="full" style="margin:.6rem 0 0">${esc(f.group)}</h4>`:'')+fieldHTML(f,values[f.k])).join('')}</div><div class="err"></div><div class="actions"><button type="button" class="btn ghost" data-c>Annulla</button><button class="btn">Salva</button></div></form></div>`;
   document.body.appendChild(ov);
   const form=$('form',ov),err=$('.err',ov);
   initItems(form,values);if(hook)hook(form,ov);
@@ -480,18 +482,30 @@ function openForm({title,fields,values,onSave,hook,wide}){
     const obj=readForm(fields,form);
     const miss=fields.find(f=>f.req&&f.t!=='check'&&(obj[f.k]===''||obj[f.k]===undefined));
     if(miss){err.textContent=`Compila il campo: ${miss.l}`;return}
-    const r=await onSave(obj);if(r){err.textContent=r}else ov.remove();
+    const submit=$('button[type=submit],button:not([type])',form);
+    if(submit.disabled)return;
+    submit.disabled=true;$('[data-c]',ov).disabled=true;
+    try{const r=await onSave(obj);if(r){err.textContent=r}else ov.remove()}
+    catch(e){console.error(e);err.textContent='Salvataggio non riuscito. Verifica la connessione e riprova.'}
+    finally{submit.disabled=false;$('[data-c]',ov).disabled=false}
   };
   const first=$('input,select,textarea',form);if(first&&!values.id)first.focus();
   return ov;
 }
 function openRecord(coll,id,prefill,after){
+  if(coll==='persone'&&front())return openIntake(id,after);
+  if(coll==='appuntamenti'&&!id)return openScheduler(prefill,after);
   const sc=S[coll],old=id?DB.get(coll,id):null,fields=visibleFields(sc);
   openForm({title:(old?'Modifica ':'Nuovo/a ')+sc.sing,fields,values:Object.assign({},old||{},prefill||{}),wide:fields.length>6,
     hook:sc.hook,
     onSave:async obj=>{
       const e=sc.before&&await sc.before(obj,old);if(e)return e;
-      let rec;if(old){DB.update(coll,id,obj);rec=DB.get(coll,id)}else rec=DB.add(coll,obj);
+      let rec;
+      if(old&&coll==='appuntamenti'){
+        const result=await updateAgendaRecord(id,obj);
+        if(result.error)return result.error;
+        rec=result.record;
+      }else if(old){DB.update(coll,id,obj);rec=DB.get(coll,id)}else rec=DB.add(coll,obj);
       if(sc.after)sc.after(rec,old);if(after)after(rec);refresh();toast('Salvato');
     }});
 }
@@ -505,6 +519,7 @@ function modal(html,wide){
    SCHEDA PERSONA
    ===================================================================== */
 function openScheda(id){
+  if(front())return openIntakeDetails(id);
   const p=DB.get('persone',id);if(!p)return;
   const ev=[];
   DB.all('richieste').filter(x=>x.persona===id).forEach(x=>ev.push([x.data,'Richiesta',`${x.motivo||''} – ${x.stato||''}`]));
@@ -520,7 +535,8 @@ function openScheda(id){
    <p>Pratica: <span class="badge ${tone(p.statoPratica)}">${esc(p.statoPratica||'')}</span> · Nucleo: ${esc(p.nucleo||1)} · Tel: ${esc(p.telefono||'—')}</p>
    ${p.bisogni?`<p><b>Bisogni:</b> ${esc(p.bisogni)}</p>`:''}${p.talenti?`<p><b>Talenti:</b> ${esc(p.talenti)}</p>`:''}
    ${(p.note&&['admin','coordinatore','ascolto'].includes(role()))?`<p><b>Note riservate:</b> ${esc(p.note)}</p>`:''}
-   <h3 style="font-size:1em">Cronologia</h3>${ev.length?`<ul class="tl">${ev.map(e=>`<li><b>${fmt(e[0])}</b> · ${esc(e[1])}<br><small>${esc(e[2])}</small></li>`).join('')}</ul>`:'<div class="empty">Nessun evento registrato</div>'}`,true);
+   <p><button class="btn ghost" data-intake>Scheda compilata</button></p><h3 style="font-size:1em">Cronologia</h3>${ev.length?`<ul class="tl">${ev.map(e=>`<li><b>${fmt(e[0])}</b> · ${esc(e[1])}<br><small>${esc(e[2])}</small></li>`).join('')}</ul>`:'<div class="empty">Nessun evento registrato</div>'}`,true);
+  $('[data-intake]',ov).onclick=()=>{ov.remove();openIntakeDetails(id)};
   const sel=document.createElement('div');
   if(can('persone')){sel.innerHTML=`<label>Aggiorna fase del percorso</label><select>${OPT.percorso.map(o=>`<option${o===p.percorso?' selected':''}>${o}</option>`).join('')}</select>`;
     $('select',sel).onchange=e=>{DB.update('persone',id,{percorso:e.target.value});toast('Percorso aggiornato');ov.remove();refresh();openScheda(id)};
@@ -553,7 +569,7 @@ function renderSection(host,coll,ro){
   const sc=S[coll],fields=visibleFields(sc).filter(f=>f.list),extra=sc.extra||[];
   const canDel=!ro&&isStaffAdmin()&&!sc.noDelete;
   host.innerHTML=`${sc.note?`<div class="banner">${esc(sc.note)}</div>`:''}
-   <div class="toolbar"><input class="search" placeholder="Cerca…" value="${esc(state.q[coll]||'')}">${ro?'':'<button class="btn" data-new>+ Nuovo/a</button>'}${(sc.buttons||[]).map((b,i)=>`<button class="btn gold" data-b="${i}">${esc(b.l)}</button>`).join('')}<span class="sp"></span><button class="btn ghost small noprint" data-csv>Esporta CSV</button></div>
+   <div class="toolbar"><input class="search" placeholder="Cerca…" value="${esc(state.q[coll]||'')}">${ro?'':'<button class="btn" data-new>+ Nuovo/a</button>'}${(sc.buttons||[]).map((b,i)=>`<button class="btn gold" data-b="${i}">${esc(b.l)}</button>`).join('')}<span class="sp"></span>${front()?'':'<button class="btn ghost small noprint" data-csv>Esporta CSV</button>'}</div>
    <div class="tablewrap"><table><thead><tr>${fields.map(f=>`<th>${esc(f.l.replace(/\s*\(.*\)/,''))}</th>`).join('')}${extra.map(x=>`<th>${esc(x.l)}</th>`).join('')}<th></th></tr></thead><tbody></tbody></table></div>`;
   const tb=$('tbody',host),inp=$('.search',host);
   function draw(){
@@ -564,18 +580,29 @@ function renderSection(host,coll,ro){
     if(!rows.length){tb.innerHTML=`<tr><td colspan="${fields.length+extra.length+1}" class="empty">Nessun elemento</td></tr>`;return}
     tb.innerHTML=rows.map(r=>`<tr data-id="${r.id}">${fields.map(f=>`<td>${cell(f,r)}</td>`).join('')}${extra.map(x=>`<td>${x.h(r)}</td>`).join('')}<td class="acts">${
       (sc.actions||[]).filter(a=>!ro||a.ro).filter(a=>!a.show||a.show(r)).map((a,i)=>`<button class="btn small gold" data-a="${sc.actions.indexOf(a)}">${esc(a.l)}</button>`).join('')}${
-      (!ro&&!sc.noEdit&&!(sc.noEditIf&&sc.noEditIf(r)))?'<button class="btn small ghost" data-e>Modifica</button>':''}${
+      (!ro&&!sc.noEdit&&!(front()&&coll==='persone')&&!(sc.noEditIf&&sc.noEditIf(r)))?'<button class="btn small ghost" data-e>Modifica</button>':''}${
       (canDel&&!(sc.noDeleteIf&&sc.noDeleteIf(r)))?'<button class="btn small danger" data-d>Elimina</button>':''}</td></tr>`).join('');
   }
   draw();
   inp.oninput=()=>{state.q[coll]=inp.value;draw()};
   const nb=$('[data-new]',host);if(nb)nb.onclick=()=>openRecord(coll);
   $$('[data-b]',host).forEach(b=>b.onclick=()=>sc.buttons[+b.dataset.b].fn());
-  $('[data-csv]',host).onclick=()=>exportCSV(coll);
+  const csv=$('[data-csv]',host);if(csv)csv.onclick=()=>exportCSV(coll);
   tb.onclick=e=>{
     const t=e.target.closest('button');if(!t)return;const id=t.closest('tr').dataset.id;
     if(t.dataset.e!==undefined)openRecord(coll,id);
-    else if(t.dataset.d!==undefined){UI.confirm('Questa operazione non può essere annullata.',{title:'Eliminare questo elemento?',ok:'Elimina',danger:true}).then(y=>{if(y){DB.remove(coll,id);refresh();toast('Elemento eliminato')}})}
+    else if(t.dataset.d!==undefined){UI.confirm('Questa operazione non può essere annullata.',{title:'Eliminare questo elemento?',ok:'Elimina',danger:true}).then(async y=>{
+      if(!y)return;
+      if(coll==='persone'){
+        try{
+          const batch=writeBatch(fs);
+          batch.delete(doc(fs,'persone',id));batch.delete(doc(fs,'schedeAssistiti',id));
+          await batch.commit();
+          Audit.log('elimina',coll,id);
+        }catch(e){werr(e);return}
+      }else DB.remove(coll,id);
+      refresh();toast('Elemento eliminato');
+    })}
     else if(t.dataset.a!==undefined)sc.actions[+t.dataset.a].fn(id);
   };
 }
@@ -775,7 +802,7 @@ function renderImpostazioni(host){
 /* =====================================================================
    INTERFACCIA: LOGIN, CAMBIO PASSWORD, STRUTTURA
    ===================================================================== */
-const LOGOS=['logo.png','logo.jpg','logo.jpeg','logo.webp','logo.svg','Logo.png','Logo.jpg'];
+const LOGOS=['logo.webp','logo.png','logo.jpg','logo.jpeg','logo.svg','Logo.png','Logo.jpg'];
 function logoFail(img){const i=(+img.dataset.i||0)+1;if(i<LOGOS.length){img.dataset.i=i;img.src=LOGOS[i]}else{const d=document.createElement('div');d.className='textlogo';d.innerHTML='<span class="cross"></span><span>CARITAS<small>SAN GIOVANNI APOSTOLO</small></span>';img.replaceWith(d)}}
 const logoTag=cls=>`<img class="${cls}" alt="Caritas San Giovanni Apostolo" data-i="0" src="${LOGOS[0]}" onerror="logoFail(this)">`;
 
@@ -806,12 +833,12 @@ function showChangePw(forced){
 function boot(){
   if(!Auth.user)return showLogin();
   if(Auth.user.mustChange)return showChangePw(true);
-  if(!can(state.mod))state.mod='dashboard';
+  if(!can(state.mod))state.mod=front()?'persone':'dashboard';
   const r=Auth.user.ruolo;
   $('#app').innerHTML=`<header class="top"><button id="burger" aria-label="Menu">☰</button>${logoTag('hlogo')}<div class="tl">App Caritas<small>San Giovanni Apostolo</small></div><div class="sp"></div><div class="who"><b>${esc((Auth.user.nome+' '+Auth.user.cognome).trim()||Auth.user.username)}</b><span><br>${esc(ROLES[r].l)}</span></div><button class="btn small" id="bpw">Password</button><button class="btn small" id="bout">Esci</button></header>
    <div class="layout"><nav class="side" id="nav"></nav><main id="main"></main></div>`;
   $('#burger').onclick=()=>$('#nav').classList.toggle('open');
-  $('#bout').onclick=()=>{Auth.logout();showLogin()};
+  $('#bout').onclick=async()=>{try{await Auth.logout()}catch(e){werr(e)}};
   $('#bpw').onclick=()=>showChangePw(false);
   const nav=$('#nav');
   nav.innerHTML=MODS.filter(m=>can(m.id)).map(m=>`<a data-m="${m.id}">${esc(m.l)}</a>`).join('');
@@ -820,7 +847,7 @@ function boot(){
 }
 function refresh(){
   const main=$('#main');if(!main||!Auth.user)return;
-  if(!can(state.mod))state.mod='dashboard';
+  if(!can(state.mod))state.mod=front()?'persone':'dashboard';
   $$('#nav a').forEach(a=>a.classList.toggle('on',a.dataset.m===state.mod));
   const m=MODS.find(x=>x.id===state.mod);const sy=main.scrollTop;
   if(m.id==='dashboard')return renderDashboard(main);
@@ -828,13 +855,296 @@ function refresh(){
   if(m.id==='inventario')return renderInventario(main);
   if(m.id==='utenti')return renderUtenti(main);
   if(m.id==='audit')return renderAudit(main);
-  if(m.id==='impostazioni')return renderImpostazioni(main);
+  if(m.id==='impostazioni'){renderImpostazioni(main);return adminAgenda(main)}
+  if(m.id==='agenda'&&(front()||role()==='ascolto'))return renderAgenda(main);
   const secs=m.secs;const cur=secs.includes(state.sec[m.id])?state.sec[m.id]:secs[0];
   main.innerHTML=`<h2>${esc(m.l)}</h2><div id="alerts"></div>${secs.length>1?`<div class="tabs">${secs.map(s=>`<button data-s="${s}" class="${s===cur?'on':''}">${esc(SEC_LABEL[s])}</button>`).join('')}</div>`:''}<div id="sec"></div>`;
   if(m.id==='magazzino'){const a=magAlerts();if(a.sotto.length||a.scad.length)$('#alerts',main).innerHTML=`<div class="banner">⚠ ${a.sotto.length?a.sotto.length+' bene/i sottoscorta. ':''}${a.scad.length?a.scad.length+' lotto/i in scadenza entro 30 giorni (o già scaduti).':''}</div>`}
   $$('.tabs button',main).forEach(b=>b.onclick=()=>{state.sec[m.id]=b.dataset.s;refresh()});
   renderSection($('#sec',main),cur,!!m.ro);
 }
+const sheetFields=sheetGroups.flatMap(([group,fields])=>fields.map(([key,label,type,options])=>
+  F(key,label,type,{group,o:options,req:['nome','cognome','primoContatto'].includes(key)})));
+const front=()=>role()==='frontoffice';
+const sheetValue=(value,type)=>type==='check'?(value?'Sì':'No'):(type==='date'?fmt(value):value) ?? '';
+const fullSheet=p=>({...p,...DB.get('schedeAssistiti',p.id)});
+const sheetSummary=p=>sheetGroups.map(([group,fields])=>`<section class="panel"><h4>${esc(group)}</h4><dl class="grid">${fields.map(([key,label,type])=>{
+  const value=sheetValue(p[key],type);
+  return `<div><dt><b>${esc(label)}</b></dt><dd style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere">${esc(value===''?'—':value)}</dd></div>`;
+}).join('')}</dl></section>`).join('');
+const sheetsCounter=()=>doc(fs,'configCaritas','progressivoSchede');
+const agendaLock=()=>doc(fs,'configCaritas','versioneAgenda');
+const durationRef=()=>doc(fs,'configCaritas','durataAgenda');
+const rowsFrom=s=>s.docs.map(d=>({...d.data(),id:d.id}));
+const operators=()=>DB.all('utenti').filter(u=>u.attivo&&u.ruolo==='ascolto');
+const durationOf=value=>Number.isInteger(value)&&value>=5&&value<=240?value:30;
+const min=(op)=>op.slice(0,5);
+
+function openIntake(id,onSaved){
+  const base=id?DB.get('persone',id):null;
+  if(id&&!base)return;
+  const old=base?fullSheet(base):null;
+  openForm({title:old?'Modifica scheda persona':'Nuova persona',fields:sheetFields,wide:true,
+    values:old||{primoContatto:romeNow().slice(0,10),operatoreCaritas:([Auth.user.nome,Auth.user.cognome].filter(Boolean).join(' ')||Auth.user.username),nucleo:1},
+    onSave:async values=>{
+      if(sheetFields.some(f=>f.t==='number'&&values[f.k]!==''&&(!Number.isInteger(values[f.k])||values[f.k]<0)))return 'Inserisci quantità intere maggiori o uguali a zero.';
+      const problem=await S.persone.before(values,old);
+      if(problem)return problem;
+      const ref=old?doc(fs,'persone',old.id):doc(collection(fs,'persone'));
+      const detailRef=doc(fs,'schedeAssistiti',ref.id);
+      const {nome,cognome,dataNascita,telefono,nucleo,...details}=values;
+      const basic={nome,cognome,dataNascita,telefono,nucleo};
+      const stamp=new Date().toISOString();
+      let record;
+      if(old){
+        const patch={...basic,modificatoIl:stamp,modificatoDa:Auth.user.username};
+        const batch=writeBatch(fs);
+        batch.update(ref,patch);
+        batch.set(detailRef,details);
+        await batch.commit();
+        record={...base,...patch};
+      }else{
+        record=await runTransaction(fs,async tx=>{
+          const counter=await tx.get(sheetsCounter());
+          const all=counter.exists()?[]:rowsFrom(await getDocsFromServer(collection(fs,'persone')));
+          const highest=all.reduce((max,p)=>{
+            const code=String(p.codiceScheda||'');
+            return /^\d+$/.test(code)&&Number.isSafeInteger(Number(code))?Math.max(max,Number(code)):max;
+          },Number(counter.data()?.ultimo||0));
+          const code=highest+1;
+          const person={...basic,id:ref.id,codiceScheda:String(code).padStart(5,'0'),statoPratica:'Programmato',percorso:'',creatoIl:stamp,creatoDa:Auth.user.username};
+          tx.set(ref,person);
+          tx.set(detailRef,details);
+          tx.set(sheetsCounter(),{ultimo:code});
+          return person;
+        });
+      }
+      const list=DB.all('persone');
+      const index=list.findIndex(p=>p.id===ref.id);
+      if(index<0)list.push(record);else list[index]=record;
+      const detailList=DB.all('schedeAssistiti');
+      const detailIndex=detailList.findIndex(d=>d.id===ref.id);
+      if(detailIndex<0)detailList.push({...details,id:ref.id});
+      else detailList[detailIndex]={...details,id:ref.id};
+      const complete={...record,...details};
+      Audit.log(old?'modifica':'crea','persone',ref.id);
+      refresh();
+      if(onSaved)onSaved(complete);
+      else if(old)showIntakePdf(complete);
+      else openScheduler({persona:ref.id},()=>showIntakePdf(complete),()=>showIntakePdf(complete));
+    }});
+}
+
+function openIntakeDetails(id){
+  const base=DB.get('persone',id);
+  if(!base)return;
+  const p=fullSheet(base);
+  const ov=modal(`<h3>${esc(p.nome)} ${esc(p.cognome)}</h3><p>Codice scheda ${esc(p.codiceScheda||'—')}</p>
+    <div class="toolbar">${can('persone')?'<button class="btn" data-edit>Modifica</button>':''}
+    <button class="btn ghost" data-pdf>Anteprima PDF</button>
+    ${can('agenda')?'<button class="btn ghost" data-book>Nuovo appuntamento</button>':''}</div>
+    ${['admin','coordinatore','ascolto'].includes(role())?`<div class="toolbar">${fieldHTML(F('faseScheda','Percorso','select',{o:OPT.percorso}),p.percorso)}</div>`:''}
+    ${sheetSummary(p)}`,true);
+  const edit=$('[data-edit]',ov);
+  if(edit)edit.onclick=()=>{ov.remove();openIntake(id)};
+  $('[data-pdf]',ov).onclick=()=>{ov.remove();showIntakePdf(p)};
+  const phase=$('#f_faseScheda',ov);
+  if(phase)phase.onchange=async()=>{
+    try{await setDoc(doc(fs,'persone',id),{percorso:phase.value},{merge:true});toast('Percorso aggiornato')}
+    catch(e){werr(e)}
+  };
+  const book=$('[data-book]',ov);
+  if(book)book.onclick=()=>{ov.remove();openScheduler({persona:id},()=>showIntakePdf(p),()=>openIntakeDetails(id));};
+}
+
+async function showIntakePdf(p){
+  const ov=modal(`<h3>Anteprima scheda ${esc(p.codiceScheda||'')}</h3>
+    <p data-status>Preparazione PDF…</p>
+    <div class="toolbar"><button class="btn" data-save disabled>Salva PDF</button>
+    <button class="btn ghost" data-print disabled>Stampa</button>
+    <button class="btn ghost" data-sheet>Torna alla scheda</button>
+    ${can('persone')?'<button class="btn ghost" data-mod>Modifica</button>':''}</div>
+    <div data-preview></div>`,true);
+  const status=$('[data-status]',ov);
+  let url;
+  const close=()=>{ov.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),120000)};
+  $('[data-c]',ov).onclick=close;
+  $('[data-sheet]',ov).onclick=()=>{close();openIntakeDetails(p.id)};
+  const mod=$('[data-mod]',ov);
+  if(mod)mod.onclick=()=>{close();openIntake(p.id)};
+  try{
+    const blob=await sheetPdf(p,sheetValue);
+    if(!ov.isConnected)return;
+    url=URL.createObjectURL(blob);
+    status.remove();
+    const frame=document.createElement('iframe');
+    frame.title='Anteprima PDF della scheda';frame.src=url;frame.style.cssText='width:100%;height:62vh;border:1px solid #ddd';
+    const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.textContent='Apri il PDF in una nuova scheda';
+    $('[data-preview]',ov).append(link);
+    if(navigator.pdfViewerEnabled!==false)$('[data-preview]',ov).append(frame);
+    const save=$('[data-save]',ov),print=$('[data-print]',ov);
+    save.disabled=print.disabled=false;
+    save.onclick=()=>download(`Scheda-Caritas-${p.codiceScheda||p.id}.pdf`,blob,'application/pdf');
+    print.onclick=()=>{
+      try{if(!frame.isConnected){window.open(url,'_blank','noopener');return}frame.contentWindow.focus();frame.contentWindow.print()}
+      catch{window.open(url,'_blank','noopener')}
+    };
+  }catch{status.textContent='Anteprima non disponibile. Riprova con una connessione attiva.'}
+}
+
+async function scheduleInput(tx){
+  const settings=await (tx?tx.get(durationRef()):getDocFromServer(durationRef()));
+  const start=romeNow().slice(0,10);
+  const [windows,appointments,users]=await Promise.all([
+    getDocsFromServer(query(collection(fs,'disponibilitaAscolto'),where('data','>=',start))),
+    getDocsFromServer(query(collection(fs,'appuntamenti'),where('data','>=',start))),
+    getDocsFromServer(query(collection(fs,'utenti'),where('ruolo','==','ascolto'))),
+  ]);
+  return {windows:rowsFrom(windows),appointments:rowsFrom(appointments),
+    operators:rowsFrom(users).filter(u=>u.attivo&&u.ruolo==='ascolto').map(u=>u.id),
+    duration:durationOf(settings.data()?.minuti)};
+}
+async function updateAgendaRecord(id,patch){
+  const record=await runTransaction(fs,async tx=>{
+    const ref=doc(fs,'appuntamenti',id);
+    const lock=await tx.get(agendaLock());
+    const snapshot=await tx.get(ref);
+    if(!snapshot.exists())return {error:'L’appuntamento non esiste più.'};
+    const settings=await tx.get(durationRef());
+    const current=snapshot.data();
+    const duration=durationOf(settings.data()?.minuti);
+    const next={...current,...patch,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
+    const moved=['persona','operatore','data','ora'].some(k=>next[k]!==current[k]);
+    const inactive=a=>['Annullato','Mancata presentazione'].includes(a.stato);
+    if((moved||inactive(current))&&!inactive(next)&&next.ora){
+      const onDay=await getDocsFromServer(query(collection(fs,'appuntamenti'),where('data','==',next.data)));
+      if(rowsFrom(onDay).some(a=>a.id!==id&&!inactive(a)&&a.ora&&
+        ((a.operatore&&a.operatore===next.operatore)||a.persona===next.persona)&&slotsOverlap(a,next,duration))){
+        return {error:'La persona o l’operatore ha già un appuntamento in quella fascia.'};
+      }
+    }
+    tx.set(ref,next);
+    tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
+    return {record:{...next,id}};
+  });
+  if(record.record){Object.assign(DB.get('appuntamenti',id)||{},record.record);Audit.log('modifica','appuntamenti',id)}
+  return record;
+}
+function sameSlot(a,b){return a&&b&&['data','ora','operatore','durata'].every(key=>a[key]===b[key])}
+function openScheduler(prefill={},after,onCancel){
+  const ov=modal(`<h3>Nuovo appuntamento</h3>
+    <form><div class="grid">${fieldHTML(F('persona','Persona','ref',{ref:'persone',req:1}),prefill.persona)}
+    <div><label for="agenda-operatore">Preferenza operatore</label><select id="agenda-operatore"><option value="">Primo operatore disponibile</option>
+    ${operators().map(u=>`<option value="${esc(u.id)}">${esc(label('utenti',u.id))}</option>`).join('')}</select></div></div>
+    <p role="status" data-slot></p><div class="actions"><button type="button" class="btn ghost" data-retry>Verifica disponibilità</button>
+    <button class="btn" data-submit disabled>Salva appuntamento</button></div></form>`,true);
+  const form=$('form',ov),person=$('#f_persona',ov),operator=$('#agenda-operatore',ov),status=$('[data-slot]',ov),submit=$('[data-submit]',ov);
+  let slot,revision=0,saving=false;
+  const present=()=>{status.textContent=slot?`${fmt(slot.data)} alle ${slot.ora} · ${label('utenti',slot.operatore)} · ${slot.durata} min`:'Nessuna fascia libera per la selezione. Verifica le disponibilità del Centro Ascolto.';submit.disabled=!slot||!person.value};
+  async function suggest(){
+    const attempt=++revision;
+    const preferred=operator.value,selected=person.value;
+    slot=null;submit.disabled=true;
+    status.textContent='Cerco il primo appuntamento disponibile…';
+    try{
+      const data=await scheduleInput();
+      if(attempt!==revision)return;
+      slot=firstSlot({...data,operator:preferred,person:selected});present();
+    }catch{if(attempt===revision)status.textContent='Impossibile leggere l’agenda. Verifica la connessione e i permessi.'}
+  }
+  $('[data-c]',ov).onclick=()=>{if(!saving){ov.remove();if(onCancel)onCancel()}};
+  $('[data-retry]',ov).onclick=suggest;
+  person.onchange=operator.onchange=suggest;
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(saving||!slot||!person.value)return;
+    saving=true;
+    const selected=person.value,preferred=operator.value,offered=slot;
+    const ref=doc(collection(fs,'appuntamenti'));
+    const controls=$$('button,select',ov);controls.forEach(el=>el.disabled=true);
+    try{
+      const result=await runTransaction(fs,async tx=>{
+        const lock=await tx.get(agendaLock());
+        const personDoc=await tx.get(doc(fs,'persone',selected));
+        if(!personDoc.exists())throw new Error('persona-assente');
+        const input=await scheduleInput(tx);
+        const next=firstSlot({...input,operator:preferred,person:selected});
+        if(!sameSlot(next,offered))return {changed:true,next};
+        const {key,...data}=next;
+        const rec={...data,id:ref.id,persona:selected,tipo:prefill.tipo||'Ordinario',stato:'Programmato',creatoDa:Auth.user.username,creatoIl:new Date().toISOString()};
+        tx.set(ref,rec);
+        tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
+        return {rec};
+      });
+      if(result.changed){slot=result.next;present();status.textContent='La disponibilità è cambiata. '+status.textContent;return}
+      if(!DB.get('appuntamenti',ref.id))DB.all('appuntamenti').push(result.rec);
+      Audit.log('crea','appuntamenti',ref.id);
+      ov.remove();state.agendaPersona=selected;refresh();toast('Appuntamento salvato');
+      if(after)after(result.rec);else if(front())showIntakePdf(fullSheet(DB.get('persone',selected)));
+    }catch(e){status.textContent=e.message==='persona-assente'?'La persona selezionata non esiste più.':'Salvataggio non riuscito. Verifica la connessione e riprova.'}
+    finally{saving=false;controls.forEach(el=>el.disabled=false);submit.disabled=!slot||!person.value;}
+  };
+  suggest();
+}
+
+function renderAgenda(host){
+  const own=role()==='ascolto';
+  const filter=state.agendaPersona||'';
+  const entries=DB.all('appuntamenti').filter(a=>(!own||a.operatore===Auth.user.id)&&(!filter||a.persona===filter))
+    .sort((a,b)=>(b.data+b.ora).localeCompare(a.data+a.ora));
+  host.innerHTML=`<h2>Agenda appuntamenti</h2><div class="toolbar"><button class="btn" data-add>Nuovo appuntamento</button>
+    ${fieldHTML(F('agendaFiltro','Appuntamenti della persona','ref',{ref:'persone'}),filter)}</div>
+    ${front()&&!filter?'<p>Seleziona una persona per vedere i suoi appuntamenti.</p>':`<div class="tablewrap"><table><thead><tr><th>Persona</th><th>Data e ora</th><th>Operatore</th><th>Stato</th>${own?'<th></th>':''}</tr></thead><tbody>
+    ${entries.map(a=>`<tr><td>${esc(label('persone',a.persona))}</td><td>${esc(fmt(a.data))} ${esc(a.ora)}</td><td>${esc(label('utenti',a.operatore))}</td><td>${esc(a.stato)}</td>
+    ${own?`<td><button class="btn small ghost" data-person="${esc(a.persona)}">Scheda compilata</button>
+    ${['Programmato','Confermato'].includes(a.stato)?`<button class="btn small" data-done="${esc(a.id)}">Effettuato</button>`:''}</td>`:''}</tr>`).join('')||'<tr><td colspan="5">Nessun appuntamento</td></tr>'}</tbody></table></div>`}`;
+  $('[data-add]',host).onclick=()=>openScheduler({persona:filter||undefined});
+  $('#f_agendaFiltro',host).onchange=e=>{state.agendaPersona=e.target.value;renderAgenda(host)};
+  $$('[data-person]',host).forEach(b=>b.onclick=()=>openIntakeDetails(b.dataset.person));
+  $$('[data-done]',host).forEach(b=>b.onclick=()=>{DB.update('appuntamenti',b.dataset.done,{stato:'Effettuato'});refresh()});
+}
+
+function adminAgenda(host){
+  const section=document.createElement('div');section.className='panel';
+  const settings=DB.get('configCaritas','durataAgenda');
+  section.innerHTML=`<h3>Agenda Centro Ascolto</h3><form class="grid"><div><label for="durata-agenda">Durata appuntamento in minuti</label>
+    <input id="durata-agenda" type="number" min="5" max="240" required value="${durationOf(settings?.minuti)}"></div>
+    <div><button class="btn">Salva durata</button></div></form>
+    <div class="toolbar"><button class="btn ghost" data-window>Aggiungi disponibilità</button></div>
+    <div class="tablewrap"><table><thead><tr><th>Operatore</th><th>Data</th><th>Fascia oraria</th><th></th></tr></thead><tbody>
+    ${DB.all('disponibilitaAscolto').slice().sort((a,b)=>(a.data+a.inizio).localeCompare(b.data+b.inizio)).map(w=>`<tr><td>${esc(label('utenti',w.operatore))}</td><td>${fmt(w.data)}</td><td>${esc(min(w.inizio))}–${esc(min(w.fine))}</td><td><button class="btn small ghost" data-change="${esc(w.id)}">Modifica</button> <button class="btn small danger" data-remove="${esc(w.id)}">Rimuovi</button></td></tr>`).join('')||'<tr><td colspan="4">Nessuna disponibilità inserita</td></tr>'}</tbody></table></div>`;
+  host.prepend(section);
+  $('form',section).onsubmit=async e=>{
+    e.preventDefault();
+    try{await setDoc(durationRef(),{minuti:+$('#durata-agenda',section).value});toast('Durata salvata')}catch(err){werr(err)}
+  };
+  async function changeWindow(ref,value){
+    await runTransaction(fs,async tx=>{
+      const lock=await tx.get(agendaLock());
+      if(value)tx.set(ref,value);else tx.delete(ref);
+      tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
+    });
+  }
+  function windowForm(old){
+    openForm({title:old?'Modifica disponibilità':'Nuova disponibilità',values:old||{data:romeNow().slice(0,10)},
+      fields:[F('operatore','Operatore Centro Ascolto','ref',{ref:'utenti',req:1}),F('data','Data','date',{req:1}),
+        F('inizio','Dalle','time',{req:1}),F('fine','Alle','time',{req:1})],
+      hook(form){$('#f_operatore',form).innerHTML='<option value="">Seleziona</option>'+operators().map(u=>
+        `<option value="${esc(u.id)}"${old?.operatore===u.id?' selected':''}>${esc(label('utenti',u.id))}</option>`).join('')},
+      onSave:async o=>{
+        if(o.inizio>=o.fine)return 'L’orario finale deve essere dopo quello iniziale.';
+        await changeWindow(old?doc(fs,'disponibilitaAscolto',old.id):doc(collection(fs,'disponibilitaAscolto')),o);
+        toast('Disponibilità salvata');
+      }});
+  }
+  $('[data-window]',section).onclick=()=>windowForm();
+  $$('[data-change]',section).forEach(b=>b.onclick=()=>windowForm(DB.get('disponibilitaAscolto',b.dataset.change)));
+  $$('[data-remove]',section).forEach(b=>b.onclick=async()=>{
+    if(!await UI.confirm('Rimuovere questa fascia? Gli appuntamenti già fissati restano in agenda.',{title:'Rimuovi disponibilità',ok:'Rimuovi'}))return;
+    try{await changeWindow(doc(fs,'disponibilitaAscolto',b.dataset.remove));toast('Disponibilità rimossa')}catch(err){werr(err)}
+  });
+}
+
 window.logoFail=logoFail;
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
