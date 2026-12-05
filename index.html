@@ -152,6 +152,9 @@ header.top{padding-top:calc(8px + env(safe-area-inset-top))}
 .calendar-more,.calendar-caption{font-size:.8rem}
 .calendar-list{display:grid;gap:.45rem}
 .calendar-list button{text-align:left}
+.listening-appointments{border-left:4px solid var(--red);margin-bottom:1rem}
+.listening-appointments h3{margin:0}
+.listening-appointments .calendar-list{max-height:22rem;overflow:auto}
 @media(max-width:720px){
   .calendar-grid{grid-template-columns:repeat(7,minmax(0,1fr));min-width:0}
   .calendar-weekday{padding:.45rem 0;font-size:.72rem}
@@ -690,6 +693,7 @@ function renderDashboard(host){
   if(can('magazzino')){const a=magAlerts();html+=`<div class="panel"><h3>Allerte magazzino</h3>${(a.sotto.length||a.scad.length)?`<ul class="tl">${a.sotto.map(x=>`<li><b>Sottoscorta</b> · ${esc(x.nome)} (${giacenza(x.id)} ${esc(x.unita||'')})</li>`).join('')}${a.scad.map(m=>`<li><b>Scadenza ${fmt(m.scadenza)}</b> · ${esc(label('articoli',m.articolo))}${m.lotto?' lotto '+esc(m.lotto):''}</li>`).join('')}</ul>`:'<div class="empty">Nessuna allerta</div>'}</div>`}
   if(can('equipe')){const l=DB.all('azioni').filter(a=>a.stato!=='Completata').sort((a,b)=>String(a.scadenza||'9').localeCompare(String(b.scadenza||'9'))).slice(0,8);html+=`<div class="panel"><h3>Azioni Equipe aperte</h3>${l.length?`<ul class="tl">${l.map(a=>`<li><b>${a.scadenza?fmt(a.scadenza):'senza scadenza'}</b> · ${esc(a.decisione)}<br><small>${esc(a.responsabile||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna azione aperta</div>'}</div>`}
   host.innerHTML=html+'</div>';
+  if(role()==='ascolto')renderListeningAppointments(host);
 }
 function renderReport(host){
   const mesi=[];for(let i=5;i>=0;i--){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-i);mesi.push(d.getFullYear()+'-'+pad(d.getMonth()+1))}
@@ -1041,7 +1045,7 @@ async function scheduleInput(tx){
     operators:rowsFrom(users).filter(u=>u.attivo&&u.ruolo==='ascolto').map(u=>u.id),
     duration:durationOf(settings.data()?.minuti)};
 }
-async function updateAgendaRecord(id,patch){
+async function updateAgendaRecord(id,patch,guard){
   const record=await runTransaction(fs,async tx=>{
     const ref=doc(fs,'appuntamenti',id);
     const lock=await tx.get(agendaLock());
@@ -1049,6 +1053,8 @@ async function updateAgendaRecord(id,patch){
     if(!snapshot.exists())return {error:'L’appuntamento non esiste più.'};
     const settings=await tx.get(durationRef());
     const current=snapshot.data();
+    if(guard&&(current.operatore!==guard.operatore||(guard.pending&&!appointmentPending(current))))
+      return {error:'L’appuntamento è stato aggiornato da un altro operatore.'};
     const duration=durationOf(settings.data()?.minuti);
     const next={...current,...patch,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
     const moved=['persona','operatore','data','ora'].some(k=>next[k]!==current[k]);
@@ -1128,21 +1134,76 @@ function openScheduler(prefill={},after,onCancel,afterReminder){
   suggest();
 }
 
+const appointmentPending=a=>['Programmato','Confermato'].includes(a.stato);
+
+async function cancelAppointment(id,after){
+  if(!await UI.confirm('Annullare l’appuntamento e liberare la fascia? Rimarrà nello storico come annullato.',
+    {title:'Annulla appuntamento',ok:'Annulla appuntamento',danger:true}))return;
+  try{
+    const result=await updateAgendaRecord(id,{stato:'Annullato'});
+    if(result.error){toast(result.error);return}
+    if(after)after();
+    refresh();toast('Appuntamento annullato');
+  }catch(error){werr(error)}
+}
+
 function renderAgenda(host){
-  const own=role()==='ascolto';
+  const listening=role()==='ascolto';
   const filter=state.agendaPersona||'';
-  const entries=DB.all('appuntamenti').filter(a=>(!own||a.operatore===Auth.user.id)&&(!filter||a.persona===filter))
-    .sort((a,b)=>(b.data+b.ora).localeCompare(a.data+a.ora));
+  const entries=DB.all('appuntamenti').filter(a=>(!listening||a.operatore===Auth.user.id)&&(!filter||a.persona===filter))
+    .sort((a,b)=>(b.data+(b.ora||'')).localeCompare(a.data+(a.ora||'')));
   host.innerHTML=`<h2>Agenda appuntamenti</h2><div class="toolbar"><button class="btn" data-add>Nuovo appuntamento</button>
     ${fieldHTML(F('agendaFiltro','Appuntamenti della persona','ref',{ref:'persone'}),filter)}</div>
-    ${front()&&!filter?'<p>Seleziona una persona per vedere i suoi appuntamenti.</p>':`<div class="tablewrap"><table><thead><tr><th>Persona</th><th>Data e ora</th><th>Operatore</th><th>Stato</th>${own?'<th></th>':''}</tr></thead><tbody>
+    ${front()&&!filter?'<p>Seleziona una persona per vedere i suoi appuntamenti.</p>':`<div class="tablewrap"><table><thead><tr><th>Persona</th><th>Data e ora</th><th>Operatore</th><th>Stato</th><th>Azioni</th></tr></thead><tbody>
     ${entries.map(a=>`<tr><td>${esc(label('persone',a.persona))}</td><td>${esc(fmt(a.data))} ${esc(a.ora)}</td><td>${esc(label('utenti',a.operatore))}</td><td>${esc(a.stato)}</td>
-    ${own?`<td><button class="btn small ghost" data-person="${esc(a.persona)}">Scheda compilata</button>
-    ${['Programmato','Confermato'].includes(a.stato)?`<button class="btn small" data-done="${esc(a.id)}">Effettuato</button>`:''}</td>`:''}</tr>`).join('')||'<tr><td colspan="5">Nessun appuntamento</td></tr>'}</tbody></table></div>`}`;
+    <td class="acts">${listening?`<button class="btn small ghost" data-manage="${esc(a.id)}">Gestisci</button>`:`<button class="btn small ghost" data-edit-agenda="${esc(a.id)}">Modifica</button>
+    ${appointmentPending(a)?`<button class="btn small danger" data-cancel-agenda="${esc(a.id)}">Annulla</button>`:''}`}</td></tr>`).join('')||'<tr><td colspan="5">Nessun appuntamento</td></tr>'}</tbody></table></div>`}`;
   $('[data-add]',host).onclick=()=>openScheduler({persona:filter||undefined});
   $('#f_agendaFiltro',host).onchange=e=>{state.agendaPersona=e.target.value;renderAgenda(host)};
-  $$('[data-person]',host).forEach(b=>b.onclick=()=>openIntakeDetails(b.dataset.person));
-  $$('[data-done]',host).forEach(b=>b.onclick=()=>{DB.update('appuntamenti',b.dataset.done,{stato:'Effettuato'});refresh()});
+  $$('[data-manage]',host).forEach(b=>b.onclick=()=>openListeningAppointment(b.dataset.manage));
+  $$('[data-edit-agenda]',host).forEach(b=>b.onclick=()=>openRecord('appuntamenti',b.dataset.editAgenda,null,a=>{state.agendaPersona=a.persona}));
+  $$('[data-cancel-agenda]',host).forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    try{await cancelAppointment(b.dataset.cancelAgenda)}finally{b.disabled=false}
+  });
+}
+
+function renderListeningAppointments(host){
+  const day=romeNow().slice(0,10);
+  const items=DB.all('appuntamenti').filter(a=>a.operatore===Auth.user.id&&appointmentPending(a));
+  const order=a=>a.data===day?0:a.data>day?1:2;
+  items.sort((a,b)=>order(a)-order(b)||(a.data+(a.ora||'')).localeCompare(b.data+(b.ora||'')));
+  const panel=document.createElement('section');
+  panel.className='panel listening-appointments';
+  panel.innerHTML=`<div class="toolbar"><h3>I miei appuntamenti</h3><button class="btn ghost small" data-listening-agenda>Apri agenda</button></div>
+    <div class="calendar-list">${items.map(a=>`<button class="btn ghost" data-listening-appointment="${esc(a.id)}">
+      <strong>${a.data===day?'Oggi':esc(fmt(a.data))} ${esc(a.ora||'')}</strong>
+      · ${esc(label('persone',a.persona))} · ${esc(a.stato)}${a.data<day?' · Da aggiornare':''}</button>`).join('')||'<p>Nessun appuntamento da gestire.</p>'}</div>`;
+  $('h2',host).after(panel);
+  $('[data-listening-agenda]',panel).onclick=()=>{state.agendaPersona='';state.mod='agenda';refresh()};
+  $$('[data-listening-appointment]',panel).forEach(b=>b.onclick=()=>openListeningAppointment(b.dataset.listeningAppointment));
+}
+
+function openListeningAppointment(id){
+  const a=DB.get('appuntamenti',id);
+  if(role()!=='ascolto'||!a||a.operatore!==Auth.user.id)return;
+  const ov=modal(`<h3>${esc(label('persone',a.persona))}</h3>
+    <p>${esc(fmt(a.data))} · ${esc(a.ora||'Ora da definire')} · ${esc(a.stato||'')}</p>
+    <div class="toolbar"><button class="btn ghost" data-intake>Scheda compilata</button>
+    ${['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
+    ${appointmentPending(a)?'<button class="btn" data-outcome="Effettuato">Segna effettuato</button><button class="btn ghost" data-outcome="Mancata presentazione">Mancata presentazione</button>':''}</div>`,true);
+  $('[data-intake]',ov).onclick=()=>{ov.remove();openIntakeDetails(a.persona)};
+  const interview=$('[data-interview]',ov);
+  if(interview)interview.onclick=()=>{ov.remove();openRecord('colloqui',null,{persona:a.persona,data:a.data,operatore:Auth.user.id})};
+  const outcomes=$$('[data-outcome]',ov);
+  outcomes.forEach(b=>b.onclick=async()=>{
+    outcomes.forEach(button=>button.disabled=true);
+    try{
+      const result=await updateAgendaRecord(id,{stato:b.dataset.outcome},{operatore:Auth.user.id,pending:true});
+      if(result.error){toast(result.error);return}
+      ov.remove();refresh();openListeningAppointment(id);toast('Stato aggiornato');
+    }catch(error){werr(error)}finally{outcomes.forEach(button=>button.disabled=false)}
+  });
 }
 
 function adminAgenda(host){
