@@ -134,6 +134,31 @@ header.top{padding-top:calc(8px + env(safe-area-inset-top))}
 .dlgbox .cred code{font-size:1.15em;font-weight:700;color:var(--red2);word-break:break-all}
 .actions.center{justify-content:center;flex-wrap:wrap}
 </style>
+<style>
+.calendar-header h3{margin:0;text-transform:capitalize}
+.calendar-scroll{overflow:auto;border:1px solid var(--line);border-radius:12px;background:white}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(94px,1fr));min-width:658px}
+.calendar-weekday{text-align:center;background:#f8f1e4;font-weight:700;padding:.65rem}
+.calendar-day{min-height:97px;text-align:left;background:white;color:inherit;border:0;border-top:1px solid var(--line);border-right:1px solid var(--line);padding:.35rem;display:flex;flex-direction:column;align-items:stretch;gap:3px;cursor:pointer;font:inherit;min-width:0}
+.calendar-day:nth-child(7n){border-right:0}
+.calendar-day:hover,.calendar-day:focus-visible{background:#fff8df}
+.calendar-day.other-month{background:#f8f8f8;color:#606060}
+.calendar-number{align-self:flex-end;font-weight:700;line-height:1.55;padding:0 .35rem}
+.current-day .calendar-number{background:var(--red);color:white;border-radius:20px}
+.calendar-event,.calendar-feast{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:4px;padding:.18rem .3rem;font-size:.78rem}
+.calendar-event{background:#f5e1e3;color:#541722}
+.calendar-event.cancelled{text-decoration:line-through;background:#eee;color:#555}
+.calendar-feast{background:#eee3f4;color:#562766}
+.calendar-more,.calendar-caption{font-size:.8rem}
+.calendar-list{display:grid;gap:.45rem}
+.calendar-list button{text-align:left}
+@media(max-width:720px){
+  .calendar-grid{grid-template-columns:repeat(7,minmax(0,1fr));min-width:0}
+  .calendar-weekday{padding:.45rem 0;font-size:.72rem}
+  .calendar-day{min-height:80px;padding:.2rem}
+  .calendar-event,.calendar-feast{font-size:.64rem;padding:.12rem}
+}
+</style>
 </head>
 <body>
 <noscript>Per usare l'app Caritas è necessario attivare JavaScript.</noscript>
@@ -145,6 +170,7 @@ import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/13.1.0
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
 import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {firstSlot,romeNow,slotsOverlap} from "./agenda.mjs";
+import {monthDays,shiftMonth,liturgy} from "./calendario.mjs";
 import {templates,fillReminder,reminderLink} from "./promemoria.mjs";
 import {sheetGroups,sheetPdf} from "./scheda.mjs";
 const firebaseConfig={apiKey:"AIzaSyBrplLi9zyOBDRo1WmE1tLlfXQeCZcn3vg",authDomain:"caritas-app-c3085.firebaseapp.com",projectId:"caritas-app-c3085",storageBucket:"caritas-app-c3085.firebasestorage.app",messagingSenderId:"75509924852",appId:"1:75509924852:web:a27e6eacaf50777271efa1"};
@@ -192,7 +218,7 @@ function download(name,content,type){const b=new Blob([content],{type:type||'tex
    Oggi: localStorage del browser. Per passare a Firebase/altro database
    basta riscrivere load(), save() e i metodi sotto mantenendo le stesse firme.
    ===================================================================== */
-const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti'];
+const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti'];
 const clean=o=>JSON.parse(JSON.stringify(o));
 const werr=e=>{console.error(e);toast('Salvataggio non riuscito (permessi o connessione)')};
 let rtm;function softRefresh(){clearTimeout(rtm);rtm=setTimeout(()=>{const a=document.activeElement;if(!Auth.user||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;refresh()},250)}
@@ -205,7 +231,7 @@ const DB={
   update(c,id,p){const o=this.get(c,id);if(!o)return null;Object.assign(o,p,{modificatoIl:new Date().toISOString(),modificatoDa:Auth.user?Auth.user.username:'sistema'});this.put(c,o);Audit.log('modifica',c,id);return o},
   remove(c,id){const a=this.all(c),i=a.findIndex(x=>x.id===id);if(i>=0){a.splice(i,1);deleteDoc(doc(fs,c,id)).catch(werr);Audit.log('elimina',c,id)}},
   save(){},
-  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
+  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
   start(){const first=new Set();return Promise.all(COLLS.map(c=>new Promise(res=>{
     this.unsubs.push(onSnapshot(collection(fs,c),s=>{
       this.data[c]=s.docs.map(d=>Object.assign(d.data(),{id:d.id}));
@@ -224,7 +250,7 @@ const Auth={user:null,msg:'',
   logout(){Audit.log('logout','utenti',this.user&&this.user.id);return signOut(fbAuth)}
 };
 onAuthStateChanged(fbAuth,async u=>{
-  if(!u){Auth.user=null;DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
+  if(!u){Auth.user=null;DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.calendarMonth='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
   try{
     const s=await getDoc(doc(fs,'utenti',u.uid));
     if(!s.exists()||s.data().attivo===false){Auth.msg="Account non abilitato. Contatta l'amministratore.";await signOut(fbAuth);return}
@@ -253,6 +279,7 @@ const MODS=[
   {id:'persone',l:'Persone e nuclei',secs:['persone']},
   {id:'richieste',l:'Front Office – Richieste',secs:['richieste']},
   {id:'agenda',l:'Agenda appuntamenti',secs:['appuntamenti']},
+  {id:'calendario',l:'Calendario appuntamenti'},
   {id:'colloqui',l:'Centro Ascolto',secs:['colloqui']},
   {id:'comunicazioni',l:'Comunicazioni',secs:['comunicazioni']},
   {id:'magazzino',l:'Magazzino',secs:['articoli','movimenti']},
@@ -271,7 +298,7 @@ const MODS=[
   {id:'impostazioni',l:'Impostazioni e backup'}
 ];
 const role=()=>Auth.user?Auth.user.ruolo:'';
-const can=m=>Auth.user&&ROLES[role()]&&ROLES[role()].mods.includes(m);
+const can=m=>Auth.user&&ROLES[role()]&&(m==='calendario'||ROLES[role()].mods.includes(m));
 const isStaffAdmin=()=>['admin','coordinatore'].includes(role());
 
 /* =====================================================================
@@ -497,9 +524,16 @@ function openRecord(coll,id,prefill,after){
   if(coll==='persone'&&front())return openIntake(id,after);
   if(coll==='appuntamenti'&&!id)return openScheduler(prefill,after);
   const sc=S[coll],old=id?DB.get(coll,id):null,fields=visibleFields(sc);
+  const editingAppointment=coll==='appuntamenti'&&old;
   openForm({title:(old?'Modifica ':'Nuovo/a ')+sc.sing,fields,values:Object.assign({},old||{},prefill||{}),wide:fields.length>6,
-    hook:sc.hook,
+    hook:editingAppointment?form=>{
+      const op=$('#f_operatore',form);
+      const choices=DB.all('utenti').filter(u=>(u.attivo&&u.ruolo==='ascolto')||u.id===old.operatore);
+      op.innerHTML='<option value="">Seleziona</option>'+choices.map(u=>`<option value="${esc(u.id)}">${esc(label('utenti',u.id))}</option>`).join('');
+      op.value=old.operatore||'';
+    }:sc.hook,
     onSave:async obj=>{
+      if(editingAppointment&&['persona','data','ora','operatore'].some(k=>obj[k]!==String(old[k]||''))&&(!obj.ora||!obj.operatore))return 'Indica ora e operatore.';
       const e=sc.before&&await sc.before(obj,old);if(e)return e;
       let rec;
       if(old&&coll==='appuntamenti'){
@@ -594,10 +628,11 @@ function renderSection(host,coll,ro){
     if(t.dataset.e!==undefined)openRecord(coll,id);
     else if(t.dataset.d!==undefined){UI.confirm('Questa operazione non può essere annullata.',{title:'Eliminare questo elemento?',ok:'Elimina',danger:true}).then(async y=>{
       if(!y)return;
-      if(coll==='persone'){
+      if(coll==='persone'||coll==='appuntamenti'){
         try{
           const batch=writeBatch(fs);
-          batch.delete(doc(fs,'persone',id));batch.delete(doc(fs,'schedeAssistiti',id));
+          batch.delete(doc(fs,coll,id));
+          batch.delete(coll==='persone'?doc(fs,'schedeAssistiti',id):calendarPublicRef(id));
           await batch.commit();
           Audit.log('elimina',coll,id);
         }catch(e){werr(e);return}
@@ -857,6 +892,7 @@ function refresh(){
   if(m.id==='utenti')return renderUtenti(main);
   if(m.id==='audit')return renderAudit(main);
   if(m.id==='impostazioni'){renderImpostazioni(main);adminAgenda(main);return adminReminders(main)}
+  if(m.id==='calendario')return renderCalendar(main);
   if(m.id==='agenda'&&(front()||role()==='ascolto'))return renderAgenda(main);
   const secs=m.secs;const cur=secs.includes(state.sec[m.id])?state.sec[m.id]:secs[0];
   main.innerHTML=`<h2>${esc(m.l)}</h2><div id="alerts"></div>${secs.length>1?`<div class="tabs">${secs.map(s=>`<button data-s="${s}" class="${s===cur?'on':''}">${esc(SEC_LABEL[s])}</button>`).join('')}</div>`:''}<div id="sec"></div>`;
@@ -1025,6 +1061,7 @@ async function updateAgendaRecord(id,patch){
       }
     }
     tx.set(ref,next);
+    tx.set(calendarPublicRef(id),calendarPublicEntry(next));
     tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
     return {record:{...next,id}};
   });
@@ -1075,6 +1112,7 @@ function openScheduler(prefill={},after,onCancel,afterReminder){
         const {key,...data}=next;
         const rec={...data,id:ref.id,persona:selected,tipo:prefill.tipo||'Ordinario',stato:'Programmato',creatoDa:Auth.user.username,creatoIl:new Date().toISOString()};
         tx.set(ref,rec);
+        tx.set(calendarPublicRef(ref.id),calendarPublicEntry(rec));
         tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
         return {rec};
       });
@@ -1148,7 +1186,7 @@ function adminAgenda(host){
   });
 }
 
-function openReminder(appointment,onClose){
+function openReminder(appointment,onClose,closeLabel='Vai al PDF'){
   const person=DB.get('persone',appointment.persona)||{};
   const profile=DB.get('schedeAssistiti',appointment.persona)||{};
   const operator=DB.get('utenti',appointment.operatore)||{};
@@ -1210,7 +1248,7 @@ function openReminder(appointment,onClose){
     feedback.textContent='Conferma l’invio nell’app che si apre.'+(step==='persona'?' Poi torna qui e passa all’operatore.':'');
   };
   next.onclick=()=>{step='operatore';showStep()};
-  close.textContent=onClose?'Vai al PDF':'Chiudi';
+  close.textContent=onClose?closeLabel:'Chiudi';
   close.onclick=()=>{ov.remove();if(onClose)onClose()};
   showStep();
 }
@@ -1232,6 +1270,109 @@ function adminReminders(host){
     const button=$('button',section);button.disabled=true;
     try{await setDoc(doc(fs,'configCaritas','modelliPromemoria'),settings);toast('Modelli salvati')}
     catch(err){werr(err)}finally{button.disabled=false}
+  };
+}
+
+const calendarPublicRef=id=>doc(fs,'calendarioAppuntamenti',id);
+const calendarPublicEntry=a=>({data:a.data,ora:a.ora||'',annullato:a.stato==='Annullato'});
+const canSeeCalendarDetails=()=>can('agenda');
+const calendarDate=new Intl.DateTimeFormat('it-IT',{dateStyle:'full',timeZone:'UTC'});
+const calendarMonth=new Intl.DateTimeFormat('it-IT',{month:'long',year:'numeric',timeZone:'UTC'});
+const asUtc=day=>new Date(day+'T00:00:00Z');
+
+function calendarRows(){
+  const shared=()=>DB.all('calendarioAppuntamenti').map(a=>({...a,anonymous:true}));
+  if(!canSeeCalendarDetails())return shared();
+  const records=DB.all('appuntamenti');
+  if(role()!=='ascolto')return records;
+  const assigned=records.filter(a=>a.operatore===Auth.user.id);
+  const ownIds=new Set(assigned.map(a=>a.id));
+  return [...assigned,...shared().filter(a=>!ownIds.has(a.id))];
+}
+function appointmentName(a){return !a.anonymous?label('persone',a.persona)||'Appuntamento':'Appuntamento'}
+function appointmentCancelled(a){return a.annullato||a.stato==='Annullato'}
+
+function renderCalendar(host){
+  const current=romeNow().slice(0,10);
+  const month=state.calendarMonth||current.slice(0,7);
+  const byDay=new Map();
+  for(const record of calendarRows().slice().sort((a,b)=>(a.ora||'').localeCompare(b.ora||''))){
+    if(!byDay.has(record.data))byDay.set(record.data,[]);
+    byDay.get(record.data).push(record);
+  }
+  host.innerHTML=`<h2>Calendario appuntamenti</h2>
+    <div class="toolbar calendar-header"><button class="btn ghost" data-back aria-label="Mese precedente">‹</button>
+    <button class="btn ghost" data-today>Oggi</button>
+    <button class="btn ghost" data-forward aria-label="Mese successivo">›</button>
+    <h3>${esc(calendarMonth.format(asUtc(month+'-01')))}</h3>
+    ${role()==='admin'?'<button class="btn ghost small" data-sync>Importa appuntamenti esistenti</button>':''}</div>
+    ${canSeeCalendarDetails()?'':'<p>I nominativi e le azioni sono riservati ai ruoli abilitati all’agenda.</p>'}
+    <div class="calendar-scroll"><div class="calendar-grid">
+    ${['Lun','Mar','Mer','Gio','Ven','Sab','Dom'].map(d=>`<div class="calendar-weekday">${d}</div>`).join('')}
+    ${monthDays(month).map(day=>{
+      const list=byDay.get(day)||[];
+      const feast=liturgy(day).celebration;
+      return `<button type="button" class="calendar-day${day.startsWith(month)?'':' other-month'}${day===current?' current-day':''}" data-day="${day}" aria-label="${esc(calendarDate.format(asUtc(day)))} · ${list.length} appuntamenti">
+        <span class="calendar-number">${Number(day.slice(8))}</span>
+        ${feast?`<span class="calendar-feast">${esc(feast)}</span>`:''}
+        ${list.slice(0,3).map(a=>`<span class="calendar-event${appointmentCancelled(a)?' cancelled':''}">${esc(a.ora||'')} ${esc(appointmentName(a))}</span>`).join('')}
+        ${list.length>3?`<span class="calendar-more">+${list.length-3} altri</span>`:''}</button>`;
+    }).join('')}</div></div><p class="calendar-caption">Principali ricorrenze del rito romano</p>`;
+  const navigate=value=>{state.calendarMonth=value;renderCalendar(host)};
+  $('[data-back]',host).onclick=()=>navigate(shiftMonth(month,-1));
+  $('[data-forward]',host).onclick=()=>navigate(shiftMonth(month,1));
+  $('[data-today]',host).onclick=()=>navigate(current.slice(0,7));
+  $$('[data-day]',host).forEach(button=>button.onclick=()=>openCalendarDay(button.dataset.day));
+  const sync=$('[data-sync]',host);
+  if(sync)sync.onclick=async()=>{
+    sync.disabled=true;
+    try{
+      const appointments=rowsFrom(await getDocsFromServer(collection(fs,'appuntamenti')));
+      const shared=new Set(rowsFrom(await getDocsFromServer(collection(fs,'calendarioAppuntamenti'))).map(a=>a.id));
+      for(const appointment of appointments){
+        if(shared.has(appointment.id)||!appointment.data)continue;
+        await runTransaction(fs,async tx=>{
+          const fresh=await tx.get(doc(fs,'appuntamenti',appointment.id));
+          const current=await tx.get(calendarPublicRef(appointment.id));
+          if(fresh.exists()&&!current.exists())tx.set(calendarPublicRef(appointment.id),calendarPublicEntry(fresh.data()));
+        });
+      }
+      toast('Appuntamenti esistenti importati');
+    }catch(error){werr(error)}finally{sync.disabled=false}
+  };
+}
+
+function openCalendarDay(day){
+  const entries=calendarRows().filter(a=>a.data===day).sort((a,b)=>(a.ora||'').localeCompare(b.ora||''));
+  const info=liturgy(day);
+  const ov=modal(`<h3>${esc(calendarDate.format(asUtc(day)))}</h3>
+    <p>${esc([info.season,info.celebration].filter(Boolean).join(' · '))}</p>
+    <div class="calendar-list">${entries.map(a=>`<button class="btn ghost" data-appointment="${esc(a.id)}">${esc(a.ora||'Ora da definire')} · ${esc(appointmentName(a))}${appointmentCancelled(a)?' · Annullato':''}</button>`).join('')||'<p>Nessun appuntamento.</p>'}</div>`,true);
+  $$('[data-appointment]',ov).forEach(button=>button.onclick=()=>{ov.remove();openCalendarAppointment(day,button.dataset.appointment)});
+}
+
+function openCalendarAppointment(day,id){
+  const appointment=calendarRows().find(a=>a.id===id);
+  if(!appointment)return openCalendarDay(day);
+  const detailed=!appointment.anonymous&&canSeeCalendarDetails();
+  const ov=modal(`<h3>${esc(appointmentName(appointment))}</h3>
+    <p>${esc(fmt(appointment.data))} · ${esc(appointment.ora||'Ora da definire')}${detailed&&appointment.durata?` · ${esc(appointment.durata)} min`:''}</p>
+    ${detailed?`<p>Operatore: ${esc(label('utenti',appointment.operatore)||'—')} · ${esc(appointment.stato||'')}</p>`:appointmentCancelled(appointment)?'<p>Annullato</p>':''}
+    <div class="toolbar"><button class="btn ghost" data-return>Torna al giorno</button>
+    ${detailed?`<button class="btn ghost" data-edit>Modifica</button>${!appointmentCancelled(appointment)?'<button class="btn" data-remind>Invia promemoria</button><button class="btn danger" data-cancel>Elimina appuntamento</button>':''}`:''}</div>`);
+  $('[data-return]',ov).onclick=()=>{ov.remove();openCalendarDay(day)};
+  if(!detailed)return;
+  $('[data-edit]',ov).onclick=()=>{ov.remove();openRecord('appuntamenti',id,null,a=>openCalendarAppointment(a.data,id))};
+  const reminder=$('[data-remind]',ov),cancel=$('[data-cancel]',ov);
+  if(reminder)reminder.onclick=()=>{ov.remove();openReminder(appointment,()=>openCalendarAppointment(day,id),'Torna all’appuntamento')};
+  if(cancel)cancel.onclick=async()=>{
+    if(!await UI.confirm('Annullare l’appuntamento e liberare la fascia? Rimarrà nello storico come annullato.',{title:'Elimina appuntamento',ok:'Annulla appuntamento',danger:true}))return;
+    cancel.disabled=true;
+    try{
+      const result=await updateAgendaRecord(id,{stato:'Annullato'});
+      if(result.error){toast(result.error);return}
+      ov.remove();refresh();openCalendarDay(day);toast('Appuntamento annullato');
+    }catch(error){werr(error)}finally{cancel.disabled=false}
   };
 }
 
