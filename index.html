@@ -328,7 +328,7 @@ const OPT={
   apptipo:['Ordinario','Urgente'],
   appstato:['Programmato','Confermato','Effettuato','Annullato','Mancata presentazione'],
   esito:['Intervento','Orientamento','Invio alla rete','Follow-up','Chiusura'],
-  canaleout:['SMS','WhatsApp','Email','Telefono','Di persona'],
+  canaleout:['SMS','WhatsApp','Email'],
   tipocom:['Conferma appuntamento','Promemoria','Distribuzione','Variazione orario','Evento','Info di servizio'],
   cat:['Alimentare','Non alimentare'],
   unita:['kg','pz','lt','confezioni'],
@@ -382,10 +382,11 @@ const S={
    F('bisogni','Bisogni emersi','textarea'),F('capacita','Capacità e talenti','textarea'),F('valutazione','Valutazione','textarea'),
    F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data follow-up','date',{list:1}),F('followUpFatto','Follow-up svolto','check')],
   after(r){const p=DB.get('persone',r.persona);if(!p)return;const patch={};if(r.esito==='Chiusura')patch.statoPratica='Chiusa';else if(['Aperta','Programmato'].includes(p.statoPratica))patch.statoPratica='In corso';if(p.percorso==='Accogliere')patch.percorso='Ascoltare';if(Object.keys(patch).length)DB.update('persone',p.id,patch)}},
- comunicazioni:{title:'Comunicazioni inviate',sing:'comunicazione',sort:'data',
-  fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('persona','Destinatario','ref',{ref:'persone',list:1}),F('canale','Canale','select',{o:OPT.canaleout,list:1}),F('tipo','Tipo (compila il testo)','select',{o:OPT.tipocom,list:1,req:1}),F('testo','Testo','textarea')],
-  hook(form){const t=$('#f_tipo',form),x=$('#f_testo',form),p=$('#f_persona',form);t.addEventListener('change',()=>{if(!x.value.trim()&&TPL[t.value]){const pr=DB.get('persone',p.value);x.value=TPL[t.value].replace('{nome}',pr?pr.nome:'')}})},
-  note:'Registro delle comunicazioni. L\'invio automatico via SMS/WhatsApp/email richiede un servizio esterno (da definire).'},
+ comunicazioni:{title:'Registro comunicazioni',sing:'comunicazione',sort:'data',noEdit:1,
+  fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('persona','Destinatario','ref',{ref:'persone',list:1}),
+    F('canale','Canale','select',{o:OPT.canaleout,def:'WhatsApp',req:1,list:1}),F('tipo','Tipo','select',{o:OPT.tipocom,list:1,req:1}),F('testo','Testo','textarea',{req:1})],
+  hook:communicationForm,
+  actions:[{l:'Apri messaggio',fn:id=>openRecord('comunicazioni',id)}]},
  articoli:{title:'Catalogo e giacenze',sing:'articolo',sort:'nome',asc:1,
   fields:[F('nome','Bene','text',{req:1,list:1}),F('categoria','Categoria','select',{o:OPT.cat,req:1,list:1}),F('unita','Unità di misura','select',{o:OPT.unita,def:'pz',list:1}),F('ubicazione','Ubicazione','text',{list:1}),F('soglia','Soglia minima (alert)','number',{def:0})],
   extra:[{l:'Giacenza',h:r=>`<b>${giacenza(r.id)}</b> ${esc(r.unita||'')}`},{l:'Stato',h:r=>{const g=giacenza(r.id);return g<=0?'<span class="badge bad">Esaurito</span>':(r.soglia&&g<=+r.soglia?'<span class="badge warn">Sottoscorta</span>':'<span class="badge ok">OK</span>')}}]},
@@ -929,7 +930,7 @@ function refresh(){
   if(m.id==='inventario')return renderInventario(main);
   if(m.id==='utenti')return renderUtenti(main);
   if(m.id==='audit')return renderAudit(main);
-  if(m.id==='impostazioni'){renderImpostazioni(main);adminAgenda(main);return adminReminders(main)}
+  if(m.id==='impostazioni'){renderImpostazioni(main);adminAgenda(main);adminReminders(main);return adminCommunications(main)}
   if(m.id==='calendario')return renderCalendar(main);
   if(m.id==='calendarioOperatori')return renderCalendar(main,true);
   if(m.id==='disponibilita')return renderAvailability(main);
@@ -1462,6 +1463,87 @@ function adminReminders(host){
     if(Object.values(settings).some(value=>!value)){toast('Compila entrambi i messaggi');return}
     const button=$('button',section);button.disabled=true;
     try{await setDoc(doc(fs,'configCaritas','modelliPromemoria'),settings);toast('Modelli salvati')}
+    catch(err){werr(err)}finally{button.disabled=false}
+  };
+}
+
+function communicationForm(form){
+  const type=$('#f_tipo',form),body=$('#f_testo',form),person=$('#f_persona',form),channel=$('#f_canale',form),date=$('#f_data',form);
+  const panel=document.createElement('div');
+  panel.className='panel';
+  panel.innerHTML=`<div class="grid">
+    <div><label for="communication-phone">Telefono per SMS o WhatsApp</label><input id="communication-phone" type="tel"></div>
+    <div><label for="communication-email">Indirizzo email</label><input id="communication-email" type="email"></div>
+    </div><div class="toolbar"><a class="btn" data-communication-whatsapp>Invia su WhatsApp</a>
+    <a class="btn ghost" data-communication-channel></a></div>
+    <p role="status" data-communication-feedback>Conferma l’invio nell’app di messaggistica.</p>`;
+  $('.grid',form).after(panel);
+  const phone=$('#communication-phone',panel),email=$('#communication-email',panel);
+  const whatsapp=$('[data-communication-whatsapp]',panel),other=$('[data-communication-channel]',panel);
+  const feedback=$('[data-communication-feedback]',panel);
+  const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  let generated;
+  function setLink(a,url){
+    if(url)a.setAttribute('href',url);else a.removeAttribute('href');
+    a.setAttribute('aria-disabled',String(!url));
+    a.style.opacity=url?'1':'.55';
+  }
+  function updateLinks(){
+    setLink(whatsapp,reminderLink('whatsapp',phone.value,body.value));
+    const selected=channel.value.toLowerCase();
+    other.hidden=!['sms','email'].includes(selected);
+    other.textContent=selected==='sms'?'Apri SMS':'Apri email';
+    setLink(other,reminderLink(selected,selected==='email'?email.value:phone.value,body.value,ios,'Comunicazione Caritas'));
+  }
+  function setContacts(){
+    const profile=DB.get('persone',person.value)||{};
+    const sheet=DB.get('schedeAssistiti',person.value)||{};
+    phone.value=profile.telefono||'';
+    email.value=sheet.emailPromemoria||profile.email||'';
+  }
+  function fill(){
+    const profile=DB.get('persone',person.value)||{};
+    const settings=DB.get('configCaritas','modelliComunicazioni')||{};
+    const template=settings[type.value]||TPL[type.value];
+    if(template){
+      generated=fillReminder(template,{nome:profile.nome,cognome:profile.cognome,data:fmt(date.value)});
+      body.value=generated;
+    }
+    updateLinks();
+  }
+  type.onchange=fill;
+  person.onchange=()=>{setContacts();if(!body.value.trim()||body.value===generated)fill();else updateLinks()};
+  date.onchange=()=>{if(body.value===generated)fill()};
+  phone.oninput=email.oninput=body.oninput=channel.onchange=updateLinks;
+  whatsapp.target='_blank';whatsapp.rel='noopener noreferrer';
+  for(const anchor of [whatsapp,other])anchor.onclick=e=>{
+    if(!anchor.hasAttribute('href')){
+      e.preventDefault();feedback.textContent='Scrivi il messaggio e verifica il recapito per il canale scelto.';return;
+    }
+    if(anchor===whatsapp){channel.value='WhatsApp';updateLinks()}
+    feedback.textContent='Conferma l’invio nell’app di messaggistica.';
+  };
+  setContacts();
+  if(!body.value.trim()&&type.value)fill();else updateLinks();
+}
+
+function adminCommunications(host){
+  const section=document.createElement('section');
+  section.className='panel';
+  const current=DB.get('configCaritas','modelliComunicazioni')||{};
+  section.innerHTML=`<h3>Modelli comunicazioni</h3>
+    <p>Variabili disponibili: <code>{nome}</code>, <code>{cognome}</code> e <code>{data}</code> (data della comunicazione).</p>
+    <form><div class="grid">
+    ${OPT.tipocom.map((key,i)=>`<div class="full"><label for="communication-template-${i}">${esc(key)}</label>
+      <textarea required maxlength="2000" rows="2" id="communication-template-${i}">${esc(current[key]||TPL[key])}</textarea></div>`).join('')}
+    </div><button class="btn">Salva modelli comunicazioni</button></form>`;
+  host.prepend(section);
+  $('form',section).onsubmit=async e=>{
+    e.preventDefault();
+    const settings=Object.fromEntries(OPT.tipocom.map((key,i)=>[key,$('#communication-template-'+i,section).value.trim()]));
+    if(Object.values(settings).some(value=>!value)){toast('Compila tutti i modelli');return}
+    const button=$('button',section);button.disabled=true;
+    try{await setDoc(doc(fs,'configCaritas','modelliComunicazioni'),settings);toast('Modelli comunicazioni salvati')}
     catch(err){werr(err)}finally{button.disabled=false}
   };
 }

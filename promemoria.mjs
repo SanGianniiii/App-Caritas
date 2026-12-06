@@ -7,13 +7,13 @@ export function fillReminder(template, values) {
   return template.replace(/\{(nome|cognome|data|ora|operatore|durata)\}/g, (_, key) => values[key] ?? '');
 }
 
-export function reminderLink(channel, contact, body, ios = false) {
+export function reminderLink(channel, contact, body, ios = false, subject = 'Promemoria appuntamento') {
   if (!body.trim()) return '';
   const text = encodeURIComponent(body);
   const target = contact.trim();
   if (channel === 'email') {
     if (!/^[\w.!#$%&'*+/=^\x60{|}~-]+@[\w-]+(?:\.[\w-]+)+$/i.test(target) || /@caritas\.local$/i.test(target)) return '';
-    return 'mailto:' + encodeURIComponent(target).replace('%40', '@') + '?subject=Promemoria%20appuntamento&body=' + text;
+    return 'mailto:' + encodeURIComponent(target).replace('%40', '@') + '?subject=' + encodeURIComponent(subject) + '&body=' + text;
   }
   if (!/^\+?[\d\s().-]+$/.test(target)) return '';
   const clean = target.replace(/[\s().-]/g, '');
