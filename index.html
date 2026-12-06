@@ -279,7 +279,7 @@ const ROLES={
   admin:{l:'Amministratore',mods:ALLMODS},
   parroco:{l:'Parroco / Supervisione',mods:['dashboard','equipe','report','audit']},
   coordinatore:{l:'Coordinatore Caritas',mods:['dashboard','persone','richieste','agenda','colloqui','comunicazioni','magazzino','distribuzioni','inventario','volontari','formazione','donatori','eventi','rete','equipe','report','audit']},
-  frontoffice:{l:'Front Office',mods:['persone','agenda']},
+  frontoffice:{l:'Front Office',mods:['dashboard','persone','agenda']},
   ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','richieste','agenda','colloqui','rete','comunicazioni']},
   magazzino:{l:'Responsabile magazzino',mods:['dashboard','magazzino','distribuzioni','inventario']},
   respvol:{l:'Responsabile volontari',mods:['dashboard','volontari','formazione']},
@@ -683,24 +683,28 @@ function bars(items){const mx=Math.max(1,...items.map(i=>i.v));return items.map(
 function kpis(){
   const t=today(),ym=t.slice(0,7),yr=t.slice(0,4),K=[];
   const sem=(v,g,y)=>v<=g?'ok':(v<=y?'warn':'bad');
-  const add=(mod,l,v,s,st)=>{if(can(mod))K.push({l,v,s,st:st||''})};
+  const add=(mod,l,v,s,st,action)=>{if(can(mod))K.push({mod,l,v,s,st:st||'',action})};
   const rq=DB.all('richieste').filter(r=>r.stato!=='Chiusa');
-  add('richieste','Richieste aperte',rq.length,'in attesa di esito',sem(rq.length,5,15));
-  const ur=rq.filter(r=>r.priorita==='Urgente').length;add('richieste','Urgenze aperte',ur,'da gestire subito',sem(ur,0,2));
-  const ap=DB.all('appuntamenti').filter(a=>String(a.data).slice(0,7)===ym);
+  add('richieste','Richieste aperte',rq.length,'in attesa di esito',sem(rq.length,5,15),{task:'richieste'});
+  const ur=rq.filter(r=>r.priorita==='Urgente').length;add('richieste','Urgenze aperte',ur,'da gestire subito',sem(ur,0,2),{task:'urgenze'});
+  const ap=DB.all('appuntamenti').filter(a=>String(a.data).slice(0,7)===ym&&(role()!=='ascolto'||a.operatore===Auth.user.id));
   const eff=ap.filter(a=>a.stato==='Effettuato').length,prog=ap.filter(a=>a.stato!=='Annullato').length;
   add('agenda','Appuntamenti del mese',`${eff}/${prog}`,'effettuati / programmati',prog?sem(100-Math.round(eff/prog*100),30,60):'');
   const mn=ap.filter(a=>a.stato==='Mancata presentazione').length;add('agenda','Mancate presentazioni',mn,'nel mese',sem(mn,2,5));
-  const fu=DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&c.dataFollowUp<=t).length;add('colloqui','Follow-up scaduti',fu,'da effettuare',sem(fu,0,3));
+  const fu=DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&c.dataFollowUp<=t).length;add('colloqui','Follow-up scaduti',fu,'da effettuare',sem(fu,0,3),{task:'followup'});
   add('persone','Pratiche attive',DB.all('persone').filter(p=>p.statoPratica!=='Chiusa').length,'persone/nuclei in carico');
   const al=magAlerts();add('magazzino','Beni sottoscorta',al.sotto.length,'sotto la soglia minima',sem(al.sotto.length,0,3));
-  add('magazzino','Lotti in scadenza (30 gg)',al.scad.length,'verificare giacenza',sem(al.scad.length,0,3));
+  add('magazzino','Lotti in scadenza (30 gg)',al.scad.length,'verificare giacenza',sem(al.scad.length,0,3),{section:'movimenti'});
   const ds=DB.all('distribuzioni').filter(d=>String(d.data).slice(0,7)===ym);add('distribuzioni','Distribuzioni del mese',`${ds.filter(d=>d.esito==='Consegnata').length}/${ds.length}`,'consegnate / totali');
   add('volontari','Volontari attivi',DB.all('volontari').filter(v=>v.stato==='Attivo').length,'in servizio');
-  const tu=DB.all('turni').filter(x=>String(x.data).slice(0,7)===ym);const sv=tu.filter(x=>x.stato==='Svolto').length;add('volontari','Turni del mese',`${sv}/${tu.length}`,'svolti / programmati (copertura)');
-  const fz=DB.all('formazione').filter(x=>x.scadenza&&x.scadenza<=addDays(t,60)).length;add('formazione','Formazioni in scadenza',fz,'entro 60 giorni',sem(fz,0,2));
-  const dz=DB.all('donazioni').filter(d=>d.tipo==='Economica'&&String(d.data).startsWith(yr)).reduce((s,d)=>s+(+d.valore||0),0);add('donatori','Donazioni economiche (anno)','€ '+dz.toLocaleString('it-IT'),'progressivo annuale');
-  const az=DB.all('azioni').filter(a=>a.stato!=='Completata');const azs=az.filter(a=>a.scadenza&&a.scadenza<t).length;add('equipe','Azioni Equipe aperte',az.length,`${azs} scadute`,sem(azs,0,2));
+  const tu=DB.all('turni').filter(x=>String(x.data).slice(0,7)===ym);const sv=tu.filter(x=>x.stato==='Svolto').length;add('volontari','Turni del mese',`${sv}/${tu.length}`,'svolti / programmati (copertura)','',{section:'turni'});
+  const fz=DB.all('formazione').filter(x=>x.scadenza&&x.scadenza<=addDays(t,60)).length;add('formazione','Formazioni in scadenza',fz,'entro 60 giorni',sem(fz,0,2),{section:'formazione'});
+  const dz=DB.all('donazioni').filter(d=>d.tipo==='Economica'&&String(d.data).startsWith(yr)).reduce((s,d)=>s+(+d.valore||0),0);add('donatori','Donazioni economiche (anno)','€ '+dz.toLocaleString('it-IT'),'progressivo annuale','',{section:'donazioni'});
+  const az=DB.all('azioni').filter(a=>a.stato!=='Completata');const azs=az.filter(a=>a.scadenza&&a.scadenza<t).length;add('equipe','Azioni Equipe aperte',az.length,`${azs} scadute`,sem(azs,0,2),{section:'azioni'});
+  if(can('miei_turni')){
+    const mine=new Set(DB.all('volontari').filter(v=>v.utente===Auth.user.id).map(v=>v.id));
+    add('miei_turni','I miei turni',tu.filter(x=>mine.has(x.volontario)).length,'nel mese');
+  }
   return K;
 }
 function percorsoBars(){const c=OPT.percorso.map(s=>({l:s,v:DB.all('persone').filter(p=>p.percorso===s).length}));return bars(c)}
@@ -708,18 +712,25 @@ function renderDashboard(host){
   const listening=role()==='ascolto';
   const K=kpis().filter(k=>!listening||!['Richieste aperte','Urgenze aperte','Follow-up scaduti'].includes(k.l)),t=today();
   let html=`<h2>Buongiorno, ${esc(Auth.user.nome||Auth.user.username)}</h2>`;
-  if(role()==='volontario'){host.innerHTML=html+`<div class="panel">Qui trovi i tuoi turni e le informazioni necessarie al servizio. Apri <b>I miei turni</b> dal menu.</div>`;return}
-  html+=`<div class="kpis">${listening?listeningTasks():''}${K.map(k=>`<div class="kpi ${k.st}"><div class="l">${esc(k.l)}</div><div class="v">${esc(k.v)}</div><div class="s">${esc(k.s)}</div></div>`).join('')}</div><div class="cols">`;
+  html+=`<div class="kpis">${listening?listeningTasks():''}${K.map((k,i)=>`<button type="button" class="kpi ${k.st}" data-kpi="${i}"><span class="l">${esc(k.l)}</span><strong class="v">${esc(k.v)}</strong><span class="s">${esc(k.s)}</span></button>`).join('')}</div><div class="cols">`;
   if(can('persone'))html+=`<div class="panel"><h3>Percorso della persona (fase attuale)</h3>${percorsoBars()}</div>`;
-  if(!listening&&can('colloqui')){const l=DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&c.dataFollowUp<=t).sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp)).slice(0,8);html+=`<div class="panel"><h3>Follow-up da fare</h3>${l.length?`<ul class="tl">${l.map(c=>`<li><b>${fmt(c.dataFollowUp)}</b> · ${esc(label('persone',c.persona))}<br><small>${esc(c.prossimo||c.esito||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessun follow-up in sospeso</div>'}</div>`}
-  if(!listening&&can('richieste')){const l=DB.all('richieste').filter(r=>r.stato!=='Chiusa'&&r.priorita==='Urgente').slice(0,8);html+=`<div class="panel"><h3>Richieste urgenti aperte</h3>${l.length?`<ul class="tl">${l.map(r=>`<li><b>${fmt(r.data)}</b> · ${esc(label('persone',r.persona))}<br><small>${esc(r.motivo||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna urgenza aperta</div>'}</div>`}
+  if(!listening&&can('colloqui')){const l=DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&c.dataFollowUp<=t).sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp)).slice(0,8);html+=`<div class="panel"><h3>Follow-up da fare</h3>${l.length?`<ul class="tl">${l.map(c=>`<li><button class="btn ghost small" data-kpi-record="colloqui" data-record-id="${esc(c.id)}">${fmt(c.dataFollowUp)} · ${esc(label('persone',c.persona))}</button><br><small>${esc(c.prossimo||c.esito||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessun follow-up in sospeso</div>'}</div>`}
+  if(!listening&&can('richieste')){const l=DB.all('richieste').filter(r=>r.stato!=='Chiusa'&&r.priorita==='Urgente').slice(0,8);html+=`<div class="panel"><h3>Richieste urgenti aperte</h3>${l.length?`<ul class="tl">${l.map(r=>`<li><button class="btn ghost small" data-kpi-record="richieste" data-record-id="${esc(r.id)}">${fmt(r.data)} · ${esc(label('persone',r.persona))}</button><br><small>${esc(r.motivo||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna urgenza aperta</div>'}</div>`}
   if(can('magazzino')){const a=magAlerts();html+=`<div class="panel"><h3>Allerte magazzino</h3>${(a.sotto.length||a.scad.length)?`<ul class="tl">${a.sotto.map(x=>`<li><b>Sottoscorta</b> · ${esc(x.nome)} (${giacenza(x.id)} ${esc(x.unita||'')})</li>`).join('')}${a.scad.map(m=>`<li><b>Scadenza ${fmt(m.scadenza)}</b> · ${esc(label('articoli',m.articolo))}${m.lotto?' lotto '+esc(m.lotto):''}</li>`).join('')}</ul>`:'<div class="empty">Nessuna allerta</div>'}</div>`}
   if(can('equipe')){const l=DB.all('azioni').filter(a=>a.stato!=='Completata').sort((a,b)=>String(a.scadenza||'9').localeCompare(String(b.scadenza||'9'))).slice(0,8);html+=`<div class="panel"><h3>Azioni Equipe aperte</h3>${l.length?`<ul class="tl">${l.map(a=>`<li><b>${a.scadenza?fmt(a.scadenza):'senza scadenza'}</b> · ${esc(a.decisione)}<br><small>${esc(a.responsabile||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna azione aperta</div>'}</div>`}
   host.innerHTML=html+'</div>';
-  if(listening){
-    renderListeningAppointments(host);
-    $$('[data-task]',host).forEach(button=>button.onclick=()=>openAssignedTasks(button.dataset.task));
-  }
+  $$('[data-kpi]',host).forEach(button=>button.onclick=()=>{
+    const k=K[Number(button.dataset.kpi)];
+    if(!k||!can(k.mod))return;
+    if(k.action?.task)return openAssignedTasks(k.action.task);
+    state.mod=k.mod;
+    if(k.mod==='agenda')state.agendaPersona='';
+    if(k.action?.section)state.sec[k.mod]=k.action.section;
+    refresh();
+  });
+  $$('[data-task]',host).forEach(button=>button.onclick=()=>openAssignedTasks(button.dataset.task));
+  $$('[data-kpi-record]',host).forEach(button=>button.onclick=()=>openRecord(button.dataset.kpiRecord,button.dataset.recordId));
+  if(listening)renderListeningAppointments(host);
   if(isStaffAdmin())availabilityNotice(host);
 }
 function renderReport(host){
@@ -1703,9 +1714,14 @@ function openOperatorDay(day){
 }
 
 function assignedTasks(kind){
-  if(kind==='followup')return DB.all('colloqui').filter(c=>c.operatore===Auth.user.id&&c.dataFollowUp&&!c.followUpFatto)
-    .sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp));
-  return DB.all('richieste').filter(r=>r.responsabile===Auth.user.id&&r.stato!=='Chiusa'&&(kind!=='urgenze'||r.priorita==='Urgente'));
+  const mine=role()==='ascolto';
+  if(kind==='followup'){
+    if(!can('colloqui'))return [];
+    return DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&
+      (mine?c.operatore===Auth.user.id:c.dataFollowUp<=today())).sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp));
+  }
+  if(!can('richieste'))return [];
+  return DB.all('richieste').filter(r=>(!mine||r.responsabile===Auth.user.id)&&r.stato!=='Chiusa'&&(kind!=='urgenze'||r.priorita==='Urgente'));
 }
 const taskTitles={richieste:'Richieste aperte',urgenze:'Urgenze aperte',followup:'Follow-up'};
 function listeningTasks(){
@@ -1715,7 +1731,7 @@ function listeningTasks(){
 function openAssignedTasks(kind){
   const items=assignedTasks(kind);
   const followup=kind==='followup';
-  const ov=modal(`<h3>${taskTitles[kind]}</h3><div class="calendar-list">
+  const ov=modal(`<h3>${kind==='followup'&&role()!=='ascolto'?'Follow-up scaduti':taskTitles[kind]}</h3><div class="calendar-list">
     ${items.map(row=>`<button class="btn ghost" data-task-row="${esc(row.id)}"><strong>${esc(label('persone',row.persona))}</strong>
       · ${esc(fmt(followup?row.dataFollowUp:row.data))}
       · ${esc((followup?row.prossimo:row.motivo)||row.stato||'Da gestire')}</button>`).join('')||'<p>Nessuna voce da gestire.</p>'}
