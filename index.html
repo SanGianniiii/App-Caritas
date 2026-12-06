@@ -221,7 +221,7 @@ function download(name,content,type){const b=new Blob([content],{type:type||'tex
    Oggi: localStorage del browser. Per passare a Firebase/altro database
    basta riscrivere load(), save() e i metodi sotto mantenendo le stesse firme.
    ===================================================================== */
-const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti'];
+const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti','disponibilitaVolontari'];
 const clean=o=>JSON.parse(JSON.stringify(o));
 const werr=e=>{console.error(e);toast('Salvataggio non riuscito (permessi o connessione)')};
 let rtm;function softRefresh(){clearTimeout(rtm);rtm=setTimeout(()=>{const a=document.activeElement;if(!Auth.user||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;refresh()},250)}
@@ -234,9 +234,11 @@ const DB={
   update(c,id,p){const o=this.get(c,id);if(!o)return null;Object.assign(o,p,{modificatoIl:new Date().toISOString(),modificatoDa:Auth.user?Auth.user.username:'sistema'});this.put(c,o);Audit.log('modifica',c,id);return o},
   remove(c,id){const a=this.all(c),i=a.findIndex(x=>x.id===id);if(i>=0){a.splice(i,1);deleteDoc(doc(fs,c,id)).catch(werr);Audit.log('elimina',c,id)}},
   save(){},
-  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
+  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
   start(){const first=new Set();return Promise.all(COLLS.map(c=>new Promise(res=>{
-    this.unsubs.push(onSnapshot(collection(fs,c),s=>{
+    const ref=collection(fs,c);
+    const source=c==='disponibilitaVolontari'&&!isStaffAdmin()?query(ref,where('volontario','==',Auth.user.id)):ref;
+    this.unsubs.push(onSnapshot(source,s=>{
       this.data[c]=s.docs.map(d=>Object.assign(d.data(),{id:d.id}));
       if(c==='utenti'&&Auth.user){const m=this.get('utenti',Auth.user.id);if(m&&m.attivo===false)signOut(fbAuth);else if(m)Auth.user=m}
       if(!first.has(c)){first.add(c);res();return}
@@ -253,7 +255,7 @@ const Auth={user:null,msg:'',
   logout(){Audit.log('logout','utenti',this.user&&this.user.id);return signOut(fbAuth)}
 };
 onAuthStateChanged(fbAuth,async u=>{
-  if(!u){Auth.user=null;DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.calendarMonth='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
+  if(!u){Auth.user=null;DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.calendarMonth='';state.availabilityType='';state.availabilityStatus='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
   try{
     const s=await getDoc(doc(fs,'utenti',u.uid));
     if(!s.exists()||s.data().attivo===false){Auth.msg="Account non abilitato. Contatta l'amministratore.";await signOut(fbAuth);return}
@@ -283,6 +285,7 @@ const MODS=[
   {id:'richieste',l:'Front Office – Richieste',secs:['richieste']},
   {id:'agenda',l:'Agenda appuntamenti',secs:['appuntamenti']},
   {id:'calendario',l:'Calendario appuntamenti'},
+  {id:'disponibilita',l:'Disponibilità volontari'},
   {id:'colloqui',l:'Centro Ascolto',secs:['colloqui']},
   {id:'comunicazioni',l:'Comunicazioni',secs:['comunicazioni']},
   {id:'magazzino',l:'Magazzino',secs:['articoli','movimenti']},
@@ -301,7 +304,7 @@ const MODS=[
   {id:'impostazioni',l:'Impostazioni e backup'}
 ];
 const role=()=>Auth.user?Auth.user.ruolo:'';
-const can=m=>Auth.user&&ROLES[role()]&&(m==='calendario'||ROLES[role()].mods.includes(m));
+const can=m=>Auth.user&&ROLES[role()]&&(['calendario','disponibilita'].includes(m)||ROLES[role()].mods.includes(m));
 const isStaffAdmin=()=>['admin','coordinatore'].includes(role());
 
 /* =====================================================================
@@ -694,6 +697,7 @@ function renderDashboard(host){
   if(can('equipe')){const l=DB.all('azioni').filter(a=>a.stato!=='Completata').sort((a,b)=>String(a.scadenza||'9').localeCompare(String(b.scadenza||'9'))).slice(0,8);html+=`<div class="panel"><h3>Azioni Equipe aperte</h3>${l.length?`<ul class="tl">${l.map(a=>`<li><b>${a.scadenza?fmt(a.scadenza):'senza scadenza'}</b> · ${esc(a.decisione)}<br><small>${esc(a.responsabile||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna azione aperta</div>'}</div>`}
   host.innerHTML=html+'</div>';
   if(role()==='ascolto')renderListeningAppointments(host);
+  if(isStaffAdmin())availabilityNotice(host);
 }
 function renderReport(host){
   const mesi=[];for(let i=5;i>=0;i--){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-i);mesi.push(d.getFullYear()+'-'+pad(d.getMonth()+1))}
@@ -768,7 +772,7 @@ function renderUtenti(host){
 function roleOpts(){return Object.keys(ROLES).map(k=>`<option value="${k}">${esc(ROLES[k].l)}</option>`).join('')}
 function userForm(id){
   const old=id?DB.get('utenti',id):null;
-  const fields=[F('username','Nome utente (es. mario.rossi) oppure email','text',{req:1}),F('nome','Nome','text'),F('cognome','Cognome','text'),F('telefono','Telefono per promemoria','tel'),F('email','Email per promemoria','email'),F('ruolo','Ruolo / livello di accesso','select',{o:Object.keys(ROLES),req:1})];
+  const fields=[F('username','Nome utente (es. mario.rossi) oppure email','text',{req:1}),F('nome','Nome','text'),F('cognome','Cognome','text'),F('telefono','Telefono per promemoria','tel',{req:!old}),F('email','Email per promemoria','email'),F('ruolo','Ruolo / livello di accesso','select',{o:Object.keys(ROLES),req:1})];
   if(!old)fields.push(F('password','Password iniziale (min. 8 caratteri)','text',{req:1}));else fields.push(F('attivo','Utente attivo','check'));
   const ov=openForm({title:old?'Modifica utente':'Nuovo utente',fields,values:old?Object.assign({},old):{password:genPw(),ruolo:'volontario'},
     hook(form){
@@ -777,6 +781,8 @@ function userForm(id){
       if(!old){const g=document.createElement('button');g.type='button';g.className='btn small ghost';g.textContent='Genera password casuale';g.onclick=()=>{$('#f_password',form).value=genPw()};$('#f_password',form).parentElement.appendChild(g)}
     },
     async onSave(o){
+      if((!old||o.telefono!==String(old.telefono||''))&&o.telefono&&!reminderLink('sms',o.telefono,'Promemoria'))
+        return 'Inserisci un numero di telefono valido. Per i numeri esteri usa il prefisso internazionale.';
       if(old){
         if(old.id===Auth.user.id&&(!o.attivo||o.ruolo!=='admin'))return'Non puoi disattivarti o toglierti il ruolo di amministratore.';
         const admins=DB.all('utenti').filter(u=>u.attivo&&u.ruolo==='admin'&&u.id!==old.id).length;
@@ -888,7 +894,13 @@ function boot(){
 function refresh(){
   const main=$('#main');if(!main||!Auth.user)return;
   if(!can(state.mod))state.mod=front()?'persone':'dashboard';
-  $$('#nav a').forEach(a=>a.classList.toggle('on',a.dataset.m===state.mod));
+  $$('#nav a').forEach(a=>{
+    a.classList.toggle('on',a.dataset.m===state.mod);
+    if(a.dataset.m==='disponibilita'){
+      const count=isStaffAdmin()?DB.all('disponibilitaVolontari').filter(w=>w.stato==='Da confermare').length:0;
+      a.textContent=(isStaffAdmin()?'Disponibilità volontari':'Disponibilità')+(count?` · ${count}`:'');
+    }
+  });
   const m=MODS.find(x=>x.id===state.mod);const sy=main.scrollTop;
   if(m.id==='dashboard')return renderDashboard(main);
   if(m.id==='report')return renderReport(main);
@@ -897,6 +909,7 @@ function refresh(){
   if(m.id==='audit')return renderAudit(main);
   if(m.id==='impostazioni'){renderImpostazioni(main);adminAgenda(main);return adminReminders(main)}
   if(m.id==='calendario')return renderCalendar(main);
+  if(m.id==='disponibilita')return renderAvailability(main);
   if(m.id==='agenda'&&(front()||role()==='ascolto'))return renderAgenda(main);
   const secs=m.secs;const cur=secs.includes(state.sec[m.id])?state.sec[m.id]:secs[0];
   main.innerHTML=`<h2>${esc(m.l)}</h2><div id="alerts"></div>${secs.length>1?`<div class="tabs">${secs.map(s=>`<button data-s="${s}" class="${s===cur?'on':''}">${esc(SEC_LABEL[s])}</button>`).join('')}</div>`:''}<div id="sec"></div>`;
@@ -1212,40 +1225,136 @@ function adminAgenda(host){
   section.innerHTML=`<h3>Agenda Centro Ascolto</h3><form class="grid"><div><label for="durata-agenda">Durata appuntamento in minuti</label>
     <input id="durata-agenda" type="number" min="5" max="240" required value="${durationOf(settings?.minuti)}"></div>
     <div><button class="btn">Salva durata</button></div></form>
-    <div class="toolbar"><button class="btn ghost" data-window>Aggiungi disponibilità</button></div>
-    <div class="tablewrap"><table><thead><tr><th>Operatore</th><th>Data</th><th>Fascia oraria</th><th></th></tr></thead><tbody>
-    ${DB.all('disponibilitaAscolto').slice().sort((a,b)=>(a.data+a.inizio).localeCompare(b.data+b.inizio)).map(w=>`<tr><td>${esc(label('utenti',w.operatore))}</td><td>${fmt(w.data)}</td><td>${esc(min(w.inizio))}–${esc(min(w.fine))}</td><td><button class="btn small ghost" data-change="${esc(w.id)}">Modifica</button> <button class="btn small danger" data-remove="${esc(w.id)}">Rimuovi</button></td></tr>`).join('')||'<tr><td colspan="4">Nessuna disponibilità inserita</td></tr>'}</tbody></table></div>`;
+    <p>Le fasce si gestiscono dal menu Disponibilità volontari.</p>`;
   host.prepend(section);
   $('form',section).onsubmit=async e=>{
     e.preventDefault();
     try{await setDoc(durationRef(),{minuti:+$('#durata-agenda',section).value});toast('Durata salvata')}catch(err){werr(err)}
   };
-  async function changeWindow(ref,value){
-    await runTransaction(fs,async tx=>{
-      const lock=await tx.get(agendaLock());
+}
+
+const availabilityCollection='disponibilitaVolontari';
+const availabilityPending='Da confermare';
+const availabilityApproved='Confermata';
+const availabilityRejected='Rifiutata';
+
+function availabilityNotice(host){
+  const count=DB.all(availabilityCollection).filter(w=>w.stato===availabilityPending).length;
+  if(!count)return;
+  const notice=document.createElement('section');
+  notice.className='panel listening-appointments';
+  notice.innerHTML=`<h3>Disponibilità da validare <span class="badge warn">${count}</span></h3>
+    <button class="btn" data-review>Apri richieste di disponibilità</button>`;
+  $('h2',host).after(notice);
+  $('[data-review]',notice).onclick=()=>{state.availabilityType='';state.availabilityStatus=availabilityPending;state.mod='disponibilita';refresh()};
+}
+
+function availabilityRows(){
+  const mine=Auth.user.id;
+  const records=DB.all(availabilityCollection);
+  const known=new Set(records.map(w=>w.id));
+  const legacy=DB.all('disponibilitaAscolto').filter(w=>!known.has(w.id)&&(isStaffAdmin()||w.operatore===mine))
+    .map(w=>({...w,volontario:w.operatore,tipologia:'ascolto',stato:availabilityApproved,legacy:true}));
+  return [...records,...legacy].filter(w=>isStaffAdmin()||w.volontario===mine);
+}
+
+async function saveAvailability(id,value,{legacy=false,expected,create=false}={}){
+  const ref=doc(fs,availabilityCollection,id);
+  const mirror=doc(fs,'disponibilitaAscolto',id);
+  if(!isStaffAdmin()){
+    if(create)await setDoc(ref,value);
+    else await runTransaction(fs,async tx=>{
+      const current=await tx.get(ref);
+      if(!current.exists()||current.data().stato!==availabilityPending)throw new Error('Disponibilità già valutata.');
       if(value)tx.set(ref,value);else tx.delete(ref);
-      tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
     });
+    return;
   }
-  function windowForm(old){
-    openForm({title:old?'Modifica disponibilità':'Nuova disponibilità',values:old||{data:romeNow().slice(0,10)},
-      fields:[F('operatore','Operatore Centro Ascolto','ref',{ref:'utenti',req:1}),F('data','Data','date',{req:1}),
-        F('inizio','Dalle','time',{req:1}),F('fine','Alle','time',{req:1})],
-      hook(form){$('#f_operatore',form).innerHTML='<option value="">Seleziona</option>'+operators().map(u=>
-        `<option value="${esc(u.id)}"${old?.operatore===u.id?' selected':''}>${esc(label('utenti',u.id))}</option>`).join('')},
-      onSave:async o=>{
-        if(o.inizio>=o.fine)return 'L’orario finale deve essere dopo quello iniziale.';
-        await changeWindow(old?doc(fs,'disponibilitaAscolto',old.id):doc(collection(fs,'disponibilitaAscolto')),o);
-        toast('Disponibilità salvata');
-      }});
-  }
-  $('[data-window]',section).onclick=()=>windowForm();
-  $$('[data-change]',section).forEach(b=>b.onclick=()=>windowForm(DB.get('disponibilitaAscolto',b.dataset.change)));
-  $$('[data-remove]',section).forEach(b=>b.onclick=async()=>{
-    if(!await UI.confirm('Rimuovere questa fascia? Gli appuntamenti già fissati restano in agenda.',{title:'Rimuovi disponibilità',ok:'Rimuovi'}))return;
-    try{await changeWindow(doc(fs,'disponibilitaAscolto',b.dataset.remove));toast('Disponibilità rimossa')}catch(err){werr(err)}
+  await runTransaction(fs,async tx=>{
+    const current=await tx.get(legacy?mirror:ref);
+    if(!create&&(!current.exists()||(!legacy&&['volontario','tipologia','data','inizio','fine','stato'].some(key=>current.data()[key]!==expected[key]))))
+      throw new Error('Disponibilità già aggiornata.');
+    const previous=legacy?{tipologia:'ascolto',stato:availabilityApproved}:current.data();
+    const effective=w=>w?.tipologia==='ascolto'&&w.stato===availabilityApproved;
+    const wasEffective=effective(previous),willBeEffective=effective(value);
+    const lock=wasEffective||willBeEffective?await tx.get(agendaLock()):null;
+    if(value)tx.set(ref,value);
+    else if(!legacy)tx.delete(ref);
+    if(lock){
+      if(willBeEffective)tx.set(mirror,{operatore:value.volontario,data:value.data,inizio:value.inizio,fine:value.fine});
+      else tx.delete(mirror);
+      tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
+    }
   });
 }
+
+function renderAvailability(host){
+  const manager=isStaffAdmin();
+  const type=manager?(state.availabilityType||''):'';
+  const status=state.availabilityStatus||'';
+  const entries=availabilityRows().filter(w=>(!type||w.tipologia===type)&&(!status||w.stato===status))
+    .sort((a,b)=>(a.data+a.inizio).localeCompare(b.data+b.inizio));
+  const roles=Object.entries(ROLES);
+  host.innerHTML=`<h2>${manager?'Disponibilità volontari':'Le mie disponibilità'}</h2>
+    <div class="toolbar"><button class="btn" data-add-availability>Aggiungi disponibilità</button>
+    ${manager?`<div><label for="availability-type">Tipologia</label><select id="availability-type"><option value="">Tutte</option>
+      ${roles.map(([id,r])=>`<option value="${id}"${type===id?' selected':''}>${esc(r.l)}</option>`).join('')}</select></div>`:''}
+    <div><label for="availability-status">Stato</label><select id="availability-status"><option value="">Tutti</option>
+      ${[availabilityPending,availabilityApproved,availabilityRejected].map(s=>`<option${status===s?' selected':''}>${s}</option>`).join('')}</select></div></div>
+    ${manager?'':'<p>Le fasce che proponi diventano disponibili dopo la conferma dell’amministratore o del coordinatore.</p>'}
+    <div class="tablewrap"><table><thead><tr>${manager?'<th>Volontario</th><th>Tipologia</th>':''}<th>Data</th><th>Orario</th><th>Stato</th><th>Azioni</th></tr></thead><tbody>
+    ${entries.map(w=>`<tr data-window="${esc(w.id)}">
+      ${manager?`<td>${esc(label('utenti',w.volontario))}</td><td>${esc(ROLES[w.tipologia]?.l||w.tipologia)}</td>`:''}
+      <td>${esc(fmt(w.data))}</td><td>${esc(w.inizio)}–${esc(w.fine)}</td><td><span class="badge ${w.stato===availabilityPending?'warn':w.stato===availabilityApproved?'ok':'bad'}">${esc(w.stato)}</span></td>
+      <td class="acts">${manager&&w.stato===availabilityPending?'<button class="btn small" data-review-window="Confermata">Conferma</button> <button class="btn small ghost" data-review-window="Rifiutata">Rifiuta</button> ':''}
+      ${manager||w.stato===availabilityPending?`<button class="btn small ghost" data-edit-window>Modifica</button> <button class="btn small danger" data-remove-window>${manager?'Rimuovi':'Ritira'}</button>`:''}</td></tr>`).join('')||`<tr><td colspan="${manager?6:4}">Nessuna disponibilità.</td></tr>`}</tbody></table></div>`;
+  const filter=$('#availability-type',host);
+  if(filter)filter.onchange=()=>{state.availabilityType=filter.value;renderAvailability(host)};
+  const filterStatus=$('#availability-status',host);
+  filterStatus.onchange=()=>{state.availabilityStatus=filterStatus.value;renderAvailability(host)};
+  $('[data-add-availability]',host).onclick=()=>openAvailabilityForm(null,type);
+  $('tbody',host).onclick=async e=>{
+    const button=e.target.closest('button');
+    if(!button)return;
+    const window=entries.find(w=>w.id===button.closest('tr').dataset.window);
+    if(!window)return;
+    if(button.hasAttribute('data-edit-window'))return openAvailabilityForm(window,type);
+    const review=button.dataset.reviewWindow;
+    if(!review&&!await UI.confirm('Rimuovere questa fascia? Gli appuntamenti già fissati restano in agenda.',{title:'Rimuovi disponibilità',ok:'Rimuovi'}))return;
+    const value=review?{volontario:window.volontario,tipologia:window.tipologia,data:window.data,inizio:window.inizio,fine:window.fine,stato:review}:null;
+    button.disabled=true;
+    try{
+      await saveAvailability(window.id,value,{legacy:window.legacy,expected:window});
+      toast(review?'Valutazione salvata':'Disponibilità rimossa');
+    }catch(error){werr(error)}finally{button.disabled=false}
+  };
+}
+
+function openAvailabilityForm(old,type){
+  const manager=isStaffAdmin();
+  const fields=[F('data','Data','date',{req:1}),F('inizio','Dalle','time',{req:1}),F('fine','Alle','time',{req:1})];
+  if(manager)fields.unshift(F('volontario','Volontario','ref',{ref:'utenti',req:1}));
+  openForm({title:old?'Modifica disponibilità':'Nuova disponibilità',fields,
+    values:old||{data:romeNow().slice(0,10)},
+    hook(form){
+      if(!manager)return;
+      const select=$('#f_volontario',form);
+      const users=DB.all('utenti').filter(u=>u.attivo&&(!type||u.ruolo===type||u.id===old?.volontario));
+      select.innerHTML='<option value="">Seleziona</option>'+users.map(u=>`<option value="${esc(u.id)}">${esc(label('utenti',u.id))} · ${esc(ROLES[u.ruolo]?.l||u.ruolo)}</option>`).join('');
+      select.value=old?.volontario||'';
+    },
+    onSave:async patch=>{
+      if(patch.inizio>=patch.fine)return 'L’orario finale deve essere dopo quello iniziale.';
+      const user=manager?DB.get('utenti',patch.volontario):Auth.user;
+      if(!user?.attivo)return 'Seleziona un volontario con account attivo.';
+      const value={volontario:user.id,tipologia:user.ruolo,data:patch.data,inizio:patch.inizio,fine:patch.fine,
+        stato:old?.stato||(manager?availabilityApproved:availabilityPending)};
+      const id=old?.id||doc(collection(fs,availabilityCollection)).id;
+      await saveAvailability(id,value,{legacy:old?.legacy,expected:old,create:!old});
+      toast(value.stato===availabilityPending?'Disponibilità inviata per conferma':'Disponibilità salvata');
+    }});
+}
+
 
 function openReminder(appointment,onClose,closeLabel='Vai al PDF'){
   const person=DB.get('persone',appointment.persona)||{};
