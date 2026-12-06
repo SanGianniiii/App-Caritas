@@ -147,6 +147,9 @@ header.top{padding-top:calc(8px + env(safe-area-inset-top))}
 .current-day .calendar-number{background:var(--red);color:white;border-radius:20px}
 .calendar-event,.calendar-feast{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:4px;padding:.18rem .3rem;font-size:.78rem}
 .calendar-event{background:#f5e1e3;color:#541722}
+.calendar-event.operator-event{background:#dcece3;color:#214c38}
+button.kpi{text-align:left;cursor:pointer;font:inherit;color:inherit;width:100%}
+button.kpi span,button.kpi strong{display:block}
 .calendar-event.cancelled{text-decoration:line-through;background:#eee;color:#555}
 .calendar-feast{background:#eee3f4;color:#562766}
 .calendar-more,.calendar-caption{font-size:.8rem}
@@ -171,7 +174,7 @@ header.top{padding-top:calc(8px + env(safe-area-inset-top))}
 <script type="module">
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
-import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
+import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,or,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {firstSlot,romeNow,slotsOverlap} from "./agenda.mjs";
 import {monthDays,shiftMonth,liturgy} from "./calendario.mjs";
 import {templates,fillReminder,reminderLink} from "./promemoria.mjs";
@@ -221,7 +224,7 @@ function download(name,content,type){const b=new Blob([content],{type:type||'tex
    Oggi: localStorage del browser. Per passare a Firebase/altro database
    basta riscrivere load(), save() e i metodi sotto mantenendo le stesse firme.
    ===================================================================== */
-const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti','disponibilitaVolontari'];
+const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario'];
 const clean=o=>JSON.parse(JSON.stringify(o));
 const werr=e=>{console.error(e);toast('Salvataggio non riuscito (permessi o connessione)')};
 let rtm;function softRefresh(){clearTimeout(rtm);rtm=setTimeout(()=>{const a=document.activeElement;if(!Auth.user||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;refresh()},250)}
@@ -234,10 +237,14 @@ const DB={
   update(c,id,p){const o=this.get(c,id);if(!o)return null;Object.assign(o,p,{modificatoIl:new Date().toISOString(),modificatoDa:Auth.user?Auth.user.username:'sistema'});this.put(c,o);Audit.log('modifica',c,id);return o},
   remove(c,id){const a=this.all(c),i=a.findIndex(x=>x.id===id);if(i>=0){a.splice(i,1);deleteDoc(doc(fs,c,id)).catch(werr);Audit.log('elimina',c,id)}},
   save(){},
-  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
+  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
   start(){const first=new Set();return Promise.all(COLLS.map(c=>new Promise(res=>{
     const ref=collection(fs,c);
-    const source=c==='disponibilitaVolontari'&&!isStaffAdmin()?query(ref,where('volontario','==',Auth.user.id)):ref;
+    let source=ref;
+    if(c==='disponibilitaVolontari'&&!isStaffAdmin())source=can('calendarioOperatori')?
+      query(ref,or(where('volontario','==',Auth.user.id),where('stato','==','Confermata'))):query(ref,where('volontario','==',Auth.user.id));
+    if(role()==='ascolto'&&(c==='richieste'||c==='colloqui'))
+      source=query(ref,where(c==='richieste'?'responsabile':'operatore','==',Auth.user.id));
     this.unsubs.push(onSnapshot(source,s=>{
       this.data[c]=s.docs.map(d=>Object.assign(d.data(),{id:d.id}));
       if(c==='utenti'&&Auth.user){const m=this.get('utenti',Auth.user.id);if(m&&m.attivo===false)signOut(fbAuth);else if(m)Auth.user=m}
@@ -255,7 +262,7 @@ const Auth={user:null,msg:'',
   logout(){Audit.log('logout','utenti',this.user&&this.user.id);return signOut(fbAuth)}
 };
 onAuthStateChanged(fbAuth,async u=>{
-  if(!u){Auth.user=null;DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.calendarMonth='';state.availabilityType='';state.availabilityStatus='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
+  if(!u){Auth.user=null;DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.calendarMonth='';state.operatorCalendarMonth='';state.availabilityType='';state.availabilityStatus='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
   try{
     const s=await getDoc(doc(fs,'utenti',u.uid));
     if(!s.exists()||s.data().attivo===false){Auth.msg="Account non abilitato. Contatta l'amministratore.";await signOut(fbAuth);return}
@@ -273,7 +280,7 @@ const ROLES={
   parroco:{l:'Parroco / Supervisione',mods:['dashboard','equipe','report','audit']},
   coordinatore:{l:'Coordinatore Caritas',mods:['dashboard','persone','richieste','agenda','colloqui','comunicazioni','magazzino','distribuzioni','inventario','volontari','formazione','donatori','eventi','rete','equipe','report','audit']},
   frontoffice:{l:'Front Office',mods:['persone','agenda']},
-  ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','persone','richieste','agenda','colloqui','rete','comunicazioni']},
+  ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','richieste','agenda','colloqui','rete','comunicazioni']},
   magazzino:{l:'Responsabile magazzino',mods:['dashboard','magazzino','distribuzioni','inventario']},
   respvol:{l:'Responsabile volontari',mods:['dashboard','volontari','formazione']},
   respdon:{l:'Responsabile donatori/eventi',mods:['dashboard','donatori','eventi']},
@@ -285,6 +292,7 @@ const MODS=[
   {id:'richieste',l:'Front Office – Richieste',secs:['richieste']},
   {id:'agenda',l:'Agenda appuntamenti',secs:['appuntamenti']},
   {id:'calendario',l:'Calendario appuntamenti'},
+  {id:'calendarioOperatori',l:'Calendario operatori'},
   {id:'disponibilita',l:'Disponibilità volontari'},
   {id:'colloqui',l:'Centro Ascolto',secs:['colloqui']},
   {id:'comunicazioni',l:'Comunicazioni',secs:['comunicazioni']},
@@ -304,7 +312,7 @@ const MODS=[
   {id:'impostazioni',l:'Impostazioni e backup'}
 ];
 const role=()=>Auth.user?Auth.user.ruolo:'';
-const can=m=>Auth.user&&ROLES[role()]&&(['calendario','disponibilita'].includes(m)||ROLES[role()].mods.includes(m));
+const can=m=>Auth.user&&ROLES[role()]&&(['calendario','disponibilita'].includes(m)||(m==='calendarioOperatori'&&operatorCalendarRoles.includes(role()))||ROLES[role()].mods.includes(m));
 const isStaffAdmin=()=>['admin','coordinatore'].includes(role());
 
 /* =====================================================================
@@ -407,7 +415,8 @@ const S={
  eventi:{title:'Eventi e raccolte',sing:'evento',sort:'data',
   fields:[F('titolo','Titolo','text',{req:1,list:1}),F('data','Data','date',{req:1,list:1}),F('obiettivo','Obiettivo','text'),F('partner','Partner','text'),F('partecipanti','Partecipanti (numero)','number',{list:1}),F('beni','Beni raccolti','text'),F('entrate','Entrate (€)','number',{list:1}),F('costi','Costi (€)','number',{list:1}),F('nuovi','Nuovi contatti / donatori','number'),F('risultato','Risultato e valutazione','textarea')]},
  enti:{title:'Enti e servizi della rete',sing:'ente',sort:'nome',asc:1,
-  fields:[F('nome','Ente / servizio','text',{req:1,list:1}),F('area','Area di intervento','select',{o:OPT.area,list:1}),F('referente','Referente','text',{list:1}),F('contatto','Contatto','text',{list:1})]},
+  fields:[F('nome','Ente / servizio','text',{req:1,list:1}),F('area','Area di intervento','select',{o:OPT.area,list:1}),F('referente','Referente','text',{list:1}),F('contatto','Contatto','text',{list:1}),
+   F('statoEnte','Stato','select',{o:['Attivo','Inattivo'],def:'Attivo'}),F('disponibilitaEnte','Disponibilità','select',{o:['Disponibile','Non disponibile'],def:'Disponibile'})]},
  invii:{title:'Invii e segnalazioni',sing:'segnalazione',sort:'data',
   fields:[F('persona','Persona','ref',{ref:'persone',req:1,list:1}),F('ente','Ente','ref',{ref:'enti',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('direzione','Direzione','select',{o:OPT.dir,def:'Inviata',list:1}),F('stato','Stato','select',{o:OPT.invstato,def:'Segnalata',list:1}),
    F('consenso','Consenso / base applicabile verificata','check',{req:0}),F('info','Informazioni condivise','text'),F('esito','Esito','text',{list:1})],
@@ -464,8 +473,10 @@ const tone=v=>{v=String(v||'');if(/Urgente|Mancat|Annullat|Assente|Esaurit|Cessa
    FORM GENERICI
    ===================================================================== */
 function visibleFields(sc){return sc.fields.filter(f=>(!f.roles||f.roles.includes(role()))&&!(front()&&sc===S.persone&&['statoPratica','percorso'].includes(f.k)))}
-function refOptions(c){
+const activeNetwork=e=>e.statoEnte!=='Inattivo'&&e.disponibilitaEnte!=='Non disponibile';
+function refOptions(c,current){
   let rows=DB.all(c);if(c==='utenti')rows=rows.filter(u=>u.attivo);
+  if(c==='enti')rows=rows.filter(r=>r.id===current||activeNetwork(r));
   return rows.map(r=>({id:r.id,l:label(c,r.id)})).sort((a,b)=>a.l.localeCompare(b.l,'it'));
 }
 function fieldHTML(f,v){
@@ -475,7 +486,7 @@ function fieldHTML(f,v){
   if(f.t==='check')return`<div class="chk"><input type="checkbox" id="${id}"${v?' checked':''}><label for="${id}" style="margin:0;color:inherit;font-weight:500">${esc(f.l)}</label></div>`;
   let inp='';
   if(f.t==='select')inp=`<select id="${id}"${req}><option value="">—</option>${f.o.map(o=>`<option${val===o?' selected':''}>${esc(o)}</option>`).join('')}</select>`;
-  else if(f.t==='ref')inp=`<select id="${id}"${req}><option value="">—</option>${refOptions(f.ref).map(o=>`<option value="${o.id}"${val===o.id?' selected':''}>${esc(o.l)}</option>`).join('')}</select>`;
+  else if(f.t==='ref')inp=`<select id="${id}"${req}><option value="">—</option>${refOptions(f.ref,val).map(o=>`<option value="${o.id}"${val===o.id?' selected':''}>${esc(o.l)}</option>`).join('')}</select>`;
   else if(f.t==='multiref'){const sel=Array.isArray(v)?v:[];inp=`<div class="mchk" id="${id}">${refOptions(f.ref).map(o=>`<label><input type="checkbox" value="${o.id}"${sel.includes(o.id)?' checked':''}> ${esc(o.l)}</label>`).join('')||'<span style="color:var(--mut)">Nessun elemento disponibile</span>'}</div>`}
   else if(f.t==='items')inp=`<div id="${id}" class="items"></div><button type="button" class="btn small ghost" data-additem>+ Aggiungi bene</button>`;
   else if(f.t==='textarea')inp=`<textarea id="${id}"${req}>${esc(val)}</textarea>`;
@@ -529,7 +540,11 @@ function openForm({title,fields,values,onSave,hook,wide}){
 function openRecord(coll,id,prefill,after){
   if(coll==='persone'&&front())return openIntake(id,after);
   if(coll==='appuntamenti'&&!id)return openScheduler(prefill,after);
-  const sc=S[coll],old=id?DB.get(coll,id):null,fields=visibleFields(sc);
+  const sc=S[coll],old=id?DB.get(coll,id):null;
+  if(id&&!old)return;
+  const owner=role()==='ascolto'?({richieste:'responsabile',colloqui:'operatore'})[coll]:null;
+  if(owner&&old&&old[owner]!==Auth.user.id)return;
+  const fields=visibleFields(sc).filter(f=>f.k!==owner);
   const editingAppointment=coll==='appuntamenti'&&old;
   openForm({title:(old?'Modifica ':'Nuovo/a ')+sc.sing,fields,values:Object.assign({},old||{},prefill||{}),wide:fields.length>6,
     hook:editingAppointment?form=>{
@@ -540,13 +555,15 @@ function openRecord(coll,id,prefill,after){
     }:sc.hook,
     onSave:async obj=>{
       if(editingAppointment&&['persona','data','ora','operatore'].some(k=>obj[k]!==String(old[k]||''))&&(!obj.ora||!obj.operatore))return 'Indica ora e operatore.';
+      if(owner)obj[owner]=Auth.user.id;
       const e=sc.before&&await sc.before(obj,old);if(e)return e;
       let rec;
       if(old&&coll==='appuntamenti'){
         const result=await updateAgendaRecord(id,obj);
         if(result.error)return result.error;
         rec=result.record;
-      }else if(old){DB.update(coll,id,obj);rec=DB.get(coll,id)}else rec=DB.add(coll,obj);
+      }else if(coll==='eventi')rec=await saveCalendarEvent(old,obj);
+      else if(old){DB.update(coll,id,obj);rec=DB.get(coll,id)}else rec=DB.add(coll,obj);
       if(sc.after)sc.after(rec,old);if(after)after(rec);refresh();toast('Salvato');
     }});
 }
@@ -590,6 +607,7 @@ function openScheda(id){
 const state={mod:'dashboard',sec:{},q:{},inv:null};
 function rowsFor(coll){
   let rows=DB.all(coll);
+  if(coll==='enti'&&role()==='ascolto')rows=rows.filter(activeNetwork);
   if(state.mod==='miei_turni'&&coll==='turni'){const mine=DB.all('volontari').filter(v=>v.utente===Auth.user.id).map(v=>v.id);rows=rows.filter(t=>mine.includes(t.volontario))}
   return rows;
 }
@@ -634,11 +652,11 @@ function renderSection(host,coll,ro){
     if(t.dataset.e!==undefined)openRecord(coll,id);
     else if(t.dataset.d!==undefined){UI.confirm('Questa operazione non può essere annullata.',{title:'Eliminare questo elemento?',ok:'Elimina',danger:true}).then(async y=>{
       if(!y)return;
-      if(coll==='persone'||coll==='appuntamenti'){
+      if(['persone','appuntamenti','eventi'].includes(coll)){
         try{
           const batch=writeBatch(fs);
           batch.delete(doc(fs,coll,id));
-          batch.delete(coll==='persone'?doc(fs,'schedeAssistiti',id):calendarPublicRef(id));
+          batch.delete(coll==='persone'?doc(fs,'schedeAssistiti',id):coll==='eventi'?eventCalendarRef(id):calendarPublicRef(id));
           await batch.commit();
           Audit.log('elimina',coll,id);
         }catch(e){werr(e);return}
@@ -686,17 +704,21 @@ function kpis(){
 }
 function percorsoBars(){const c=OPT.percorso.map(s=>({l:s,v:DB.all('persone').filter(p=>p.percorso===s).length}));return bars(c)}
 function renderDashboard(host){
-  const K=kpis(),t=today();
+  const listening=role()==='ascolto';
+  const K=kpis().filter(k=>!listening||!['Richieste aperte','Urgenze aperte','Follow-up scaduti'].includes(k.l)),t=today();
   let html=`<h2>Buongiorno, ${esc(Auth.user.nome||Auth.user.username)}</h2>`;
   if(role()==='volontario'){host.innerHTML=html+`<div class="panel">Qui trovi i tuoi turni e le informazioni necessarie al servizio. Apri <b>I miei turni</b> dal menu.</div>`;return}
-  html+=`<div class="kpis">${K.map(k=>`<div class="kpi ${k.st}"><div class="l">${esc(k.l)}</div><div class="v">${esc(k.v)}</div><div class="s">${esc(k.s)}</div></div>`).join('')}</div><div class="cols">`;
+  html+=`<div class="kpis">${listening?listeningTasks():''}${K.map(k=>`<div class="kpi ${k.st}"><div class="l">${esc(k.l)}</div><div class="v">${esc(k.v)}</div><div class="s">${esc(k.s)}</div></div>`).join('')}</div><div class="cols">`;
   if(can('persone'))html+=`<div class="panel"><h3>Percorso della persona (fase attuale)</h3>${percorsoBars()}</div>`;
-  if(can('colloqui')){const l=DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&c.dataFollowUp<=t).sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp)).slice(0,8);html+=`<div class="panel"><h3>Follow-up da fare</h3>${l.length?`<ul class="tl">${l.map(c=>`<li><b>${fmt(c.dataFollowUp)}</b> · ${esc(label('persone',c.persona))}<br><small>${esc(c.prossimo||c.esito||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessun follow-up in sospeso</div>'}</div>`}
-  if(can('richieste')){const l=DB.all('richieste').filter(r=>r.stato!=='Chiusa'&&r.priorita==='Urgente').slice(0,8);html+=`<div class="panel"><h3>Richieste urgenti aperte</h3>${l.length?`<ul class="tl">${l.map(r=>`<li><b>${fmt(r.data)}</b> · ${esc(label('persone',r.persona))}<br><small>${esc(r.motivo||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna urgenza aperta</div>'}</div>`}
+  if(!listening&&can('colloqui')){const l=DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&c.dataFollowUp<=t).sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp)).slice(0,8);html+=`<div class="panel"><h3>Follow-up da fare</h3>${l.length?`<ul class="tl">${l.map(c=>`<li><b>${fmt(c.dataFollowUp)}</b> · ${esc(label('persone',c.persona))}<br><small>${esc(c.prossimo||c.esito||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessun follow-up in sospeso</div>'}</div>`}
+  if(!listening&&can('richieste')){const l=DB.all('richieste').filter(r=>r.stato!=='Chiusa'&&r.priorita==='Urgente').slice(0,8);html+=`<div class="panel"><h3>Richieste urgenti aperte</h3>${l.length?`<ul class="tl">${l.map(r=>`<li><b>${fmt(r.data)}</b> · ${esc(label('persone',r.persona))}<br><small>${esc(r.motivo||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna urgenza aperta</div>'}</div>`}
   if(can('magazzino')){const a=magAlerts();html+=`<div class="panel"><h3>Allerte magazzino</h3>${(a.sotto.length||a.scad.length)?`<ul class="tl">${a.sotto.map(x=>`<li><b>Sottoscorta</b> · ${esc(x.nome)} (${giacenza(x.id)} ${esc(x.unita||'')})</li>`).join('')}${a.scad.map(m=>`<li><b>Scadenza ${fmt(m.scadenza)}</b> · ${esc(label('articoli',m.articolo))}${m.lotto?' lotto '+esc(m.lotto):''}</li>`).join('')}</ul>`:'<div class="empty">Nessuna allerta</div>'}</div>`}
   if(can('equipe')){const l=DB.all('azioni').filter(a=>a.stato!=='Completata').sort((a,b)=>String(a.scadenza||'9').localeCompare(String(b.scadenza||'9'))).slice(0,8);html+=`<div class="panel"><h3>Azioni Equipe aperte</h3>${l.length?`<ul class="tl">${l.map(a=>`<li><b>${a.scadenza?fmt(a.scadenza):'senza scadenza'}</b> · ${esc(a.decisione)}<br><small>${esc(a.responsabile||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna azione aperta</div>'}</div>`}
   host.innerHTML=html+'</div>';
-  if(role()==='ascolto')renderListeningAppointments(host);
+  if(listening){
+    renderListeningAppointments(host);
+    $$('[data-task]',host).forEach(button=>button.onclick=()=>openAssignedTasks(button.dataset.task));
+  }
   if(isStaffAdmin())availabilityNotice(host);
 }
 function renderReport(host){
@@ -909,6 +931,7 @@ function refresh(){
   if(m.id==='audit')return renderAudit(main);
   if(m.id==='impostazioni'){renderImpostazioni(main);adminAgenda(main);return adminReminders(main)}
   if(m.id==='calendario')return renderCalendar(main);
+  if(m.id==='calendarioOperatori')return renderCalendar(main,true);
   if(m.id==='disponibilita')return renderAvailability(main);
   if(m.id==='agenda'&&(front()||role()==='ascolto'))return renderAgenda(main);
   const secs=m.secs;const cur=secs.includes(state.sec[m.id])?state.sec[m.id]:secs[0];
@@ -994,7 +1017,7 @@ function openIntakeDetails(id){
   if(!base)return;
   const p=fullSheet(base);
   const ov=modal(`<h3>${esc(p.nome)} ${esc(p.cognome)}</h3><p>Codice scheda ${esc(p.codiceScheda||'—')}</p>
-    <div class="toolbar">${can('persone')?'<button class="btn" data-edit>Modifica</button>':''}
+    <div class="toolbar">${can('persone')||role()==='ascolto'?'<button class="btn" data-edit>Modifica</button>':''}
     <button class="btn ghost" data-pdf>Anteprima PDF</button>
     ${can('agenda')?'<button class="btn ghost" data-book>Nuovo appuntamento</button>':''}</div>
     ${['admin','coordinatore','ascolto'].includes(role())?`<div class="toolbar">${fieldHTML(F('faseScheda','Percorso','select',{o:OPT.percorso}),p.percorso)}</div>`:''}
@@ -1305,7 +1328,7 @@ function renderAvailability(host){
     <div class="tablewrap"><table><thead><tr>${manager?'<th>Volontario</th><th>Tipologia</th>':''}<th>Data</th><th>Orario</th><th>Stato</th><th>Azioni</th></tr></thead><tbody>
     ${entries.map(w=>`<tr data-window="${esc(w.id)}">
       ${manager?`<td>${esc(label('utenti',w.volontario))}</td><td>${esc(ROLES[w.tipologia]?.l||w.tipologia)}</td>`:''}
-      <td>${esc(fmt(w.data))}</td><td>${esc(w.inizio)}–${esc(w.fine)}</td><td><span class="badge ${w.stato===availabilityPending?'warn':w.stato===availabilityApproved?'ok':'bad'}">${esc(w.stato)}</span></td>
+      <td>${esc(fmt(w.data))}</td><td>${esc(w.inizio)}–${esc(w.fine)}</td><td><span class="badge ${w.stato===availabilityPending?'warn':w.stato===availabilityApproved?'ok':'bad'}">${esc(w.stato===availabilityPending?'Da validare':w.stato)}</span></td>
       <td class="acts">${manager&&w.stato===availabilityPending?'<button class="btn small" data-review-window="Confermata">Conferma</button> <button class="btn small ghost" data-review-window="Rifiutata">Rifiuta</button> ':''}
       ${manager||w.stato===availabilityPending?`<button class="btn small ghost" data-edit-window>Modifica</button> <button class="btn small danger" data-remove-window>${manager?'Rimuovi':'Ritira'}</button>`:''}</td></tr>`).join('')||`<tr><td colspan="${manager?6:4}">Nessuna disponibilità.</td></tr>`}</tbody></table></div>`;
   const filter=$('#availability-type',host);
@@ -1462,41 +1485,44 @@ function calendarRows(){
 function appointmentName(a){return !a.anonymous?label('persone',a.persona)||'Appuntamento':'Appuntamento'}
 function appointmentCancelled(a){return a.annullato||a.stato==='Annullato'}
 
-function renderCalendar(host){
+function renderCalendar(host,operatorsView=false){
   const current=romeNow().slice(0,10);
-  const month=state.calendarMonth||current.slice(0,7);
+  const monthKey=operatorsView?'operatorCalendarMonth':'calendarMonth';
+  const month=state[monthKey]||current.slice(0,7);
   const byDay=new Map();
-  for(const record of calendarRows().slice().sort((a,b)=>(a.ora||'').localeCompare(b.ora||''))){
+  for(const record of (operatorsView?operatorCalendarRows():calendarRows()).slice().sort((a,b)=>(a.ora||'').localeCompare(b.ora||''))){
     if(!byDay.has(record.data))byDay.set(record.data,[]);
     byDay.get(record.data).push(record);
   }
-  host.innerHTML=`<h2>Calendario appuntamenti</h2>
+  host.innerHTML=`<h2>${operatorsView?'Calendario operatori':'Calendario appuntamenti'}</h2>
     <div class="toolbar calendar-header"><button class="btn ghost" data-back aria-label="Mese precedente">‹</button>
     <button class="btn ghost" data-today>Oggi</button>
     <button class="btn ghost" data-forward aria-label="Mese successivo">›</button>
     <h3>${esc(calendarMonth.format(asUtc(month+'-01')))}</h3>
-    ${role()==='admin'?'<button class="btn ghost small" data-sync>Importa appuntamenti esistenti</button>':''}</div>
-    ${canSeeCalendarDetails()?'':'<p>I nominativi e le azioni sono riservati ai ruoli abilitati all’agenda.</p>'}
+    ${operatorsView?(isStaffAdmin()?'<button class="btn ghost small" data-sync>Importa eventi esistenti</button>':''):
+      (role()==='admin'?'<button class="btn ghost small" data-sync>Importa appuntamenti esistenti</button>':'')}</div>
+    ${operatorsView||canSeeCalendarDetails()?'':'<p>I nominativi e le azioni sono riservati ai ruoli abilitati all’agenda.</p>'}
     <div class="calendar-scroll"><div class="calendar-grid">
     ${['Lun','Mar','Mer','Gio','Ven','Sab','Dom'].map(d=>`<div class="calendar-weekday">${d}</div>`).join('')}
     ${monthDays(month).map(day=>{
       const list=byDay.get(day)||[];
       const feast=liturgy(day).celebration;
-      return `<button type="button" class="calendar-day${day.startsWith(month)?'':' other-month'}${day===current?' current-day':''}" data-day="${day}" aria-label="${esc(calendarDate.format(asUtc(day)))} · ${list.length} appuntamenti">
+      return `<button type="button" class="calendar-day${day.startsWith(month)?'':' other-month'}${day===current?' current-day':''}" data-day="${day}" aria-label="${esc(calendarDate.format(asUtc(day)))} · ${list.length} ${operatorsView?'voci':'appuntamenti'}">
         <span class="calendar-number">${Number(day.slice(8))}</span>
         ${feast?`<span class="calendar-feast">${esc(feast)}</span>`:''}
-        ${list.slice(0,3).map(a=>`<span class="calendar-event${appointmentCancelled(a)?' cancelled':''}">${esc(a.ora||'')} ${esc(appointmentName(a))}</span>`).join('')}
+        ${list.slice(0,3).map(a=>`<span class="calendar-event${appointmentCancelled(a)?' cancelled':a.kind==='evento'?' operator-event':''}">${esc(a.ora||'')} ${esc(operatorsView?(a.kind==='evento'?'Evento · ':'')+a.title:appointmentName(a))}</span>`).join('')}
         ${list.length>3?`<span class="calendar-more">+${list.length-3} altri</span>`:''}</button>`;
     }).join('')}</div></div><p class="calendar-caption">Principali ricorrenze del rito romano</p>`;
-  const navigate=value=>{state.calendarMonth=value;renderCalendar(host)};
+  const navigate=value=>{state[monthKey]=value;renderCalendar(host,operatorsView)};
   $('[data-back]',host).onclick=()=>navigate(shiftMonth(month,-1));
   $('[data-forward]',host).onclick=()=>navigate(shiftMonth(month,1));
   $('[data-today]',host).onclick=()=>navigate(current.slice(0,7));
-  $$('[data-day]',host).forEach(button=>button.onclick=()=>openCalendarDay(button.dataset.day));
+  $$('[data-day]',host).forEach(button=>button.onclick=()=>operatorsView?openOperatorDay(button.dataset.day):openCalendarDay(button.dataset.day));
   const sync=$('[data-sync]',host);
   if(sync)sync.onclick=async()=>{
     sync.disabled=true;
     try{
+      if(operatorsView){await syncCalendarEvents();toast('Eventi esistenti importati');return}
       const appointments=rowsFrom(await getDocsFromServer(collection(fs,'appuntamenti')));
       const shared=new Set(rowsFrom(await getDocsFromServer(collection(fs,'calendarioAppuntamenti'))).map(a=>a.id));
       for(const appointment of appointments){
@@ -1544,6 +1570,78 @@ function openCalendarAppointment(day,id){
       ov.remove();refresh();openCalendarDay(day);toast('Appuntamento annullato');
     }catch(error){werr(error)}finally{cancel.disabled=false}
   };
+}
+
+const operatorCalendarRoles=['admin','coordinatore','parroco','frontoffice'];
+function operatorCalendarRows(){
+  const approved=DB.all('disponibilitaVolontari').filter(w=>w.stato===availabilityApproved);
+  const known=new Set(approved.map(w=>w.id));
+  const windows=[...approved,...DB.all('disponibilitaAscolto').filter(w=>!known.has(w.id))
+    .map(w=>({...w,volontario:w.operatore,tipologia:'ascolto'}))];
+  const shifts=windows.filter(w=>DB.get('utenti',w.volontario)?.attivo).map(w=>({
+    data:w.data,ora:w.inizio,kind:'fascia', title:label('utenti',w.volontario),
+    detail:`${w.inizio}–${w.fine} · ${ROLES[w.tipologia]?.l||w.tipologia}`,
+  }));
+  const events=new Map(DB.all('eventiCalendario').map(e=>[e.id,e]));
+  for(const event of DB.all('eventi'))events.set(event.id,event);
+  return [...shifts,...[...events.values()].map(e=>({data:e.data,ora:'',kind:'evento',title:e.titolo,detail:'Evento'}))];
+}
+const eventCalendarRef=id=>doc(fs,'eventiCalendario',id);
+const eventCalendarEntry=event=>({data:event.data,titolo:event.titolo});
+async function saveCalendarEvent(old,obj){
+  const ref=old?doc(fs,'eventi',old.id):doc(collection(fs,'eventi'));
+  const stamp=new Date().toISOString();
+  const next=old?{...old,...obj,modificatoIl:stamp,modificatoDa:Auth.user.username}:
+    {...obj,id:ref.id,creatoIl:stamp,creatoDa:Auth.user.username};
+  const batch=writeBatch(fs);
+  if(old)batch.update(ref,{...obj,modificatoIl:stamp,modificatoDa:Auth.user.username});else batch.set(ref,next);
+  batch.set(eventCalendarRef(ref.id),eventCalendarEntry(next));
+  await batch.commit();
+  Audit.log(old?'modifica':'crea','eventi',ref.id);
+  return next;
+}
+async function syncCalendarEvents(){
+  const events=rowsFrom(await getDocsFromServer(collection(fs,'eventi')));
+  const visible=new Set(rowsFrom(await getDocsFromServer(collection(fs,'eventiCalendario'))).map(e=>e.id));
+  for(const event of events){
+    if(visible.has(event.id)||!event.data||!event.titolo)continue;
+    await runTransaction(fs,async tx=>{
+      const source=await tx.get(doc(fs,'eventi',event.id));
+      const target=await tx.get(eventCalendarRef(event.id));
+      if(source.exists()&&!target.exists())tx.set(eventCalendarRef(event.id),eventCalendarEntry(source.data()));
+    });
+  }
+}
+function openOperatorDay(day){
+  const entries=operatorCalendarRows().filter(a=>a.data===day).sort((a,b)=>a.ora.localeCompare(b.ora));
+  const info=liturgy(day);
+  modal(`<h3>${esc(calendarDate.format(asUtc(day)))}</h3>
+    <p>${esc([info.season,info.celebration].filter(Boolean).join(' · '))}</p>
+    <ul class="tl">${entries.map(a=>`<li><strong>${esc(a.title)}</strong><br>${esc(a.detail)}</li>`).join('')||'<li>Nessuna disponibilità o evento.</li>'}</ul>`,true);
+}
+
+function assignedTasks(kind){
+  if(kind==='followup')return DB.all('colloqui').filter(c=>c.operatore===Auth.user.id&&c.dataFollowUp&&!c.followUpFatto)
+    .sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp));
+  return DB.all('richieste').filter(r=>r.responsabile===Auth.user.id&&r.stato!=='Chiusa'&&(kind!=='urgenze'||r.priorita==='Urgente'));
+}
+const taskTitles={richieste:'Richieste aperte',urgenze:'Urgenze aperte',followup:'Follow-up'};
+function listeningTasks(){
+  return Object.entries(taskTitles).map(([key,title])=>`<button class="kpi" data-task="${key}">
+    <span class="l">${title}</span><strong class="v">${assignedTasks(key).length}</strong></button>`).join('');
+}
+function openAssignedTasks(kind){
+  const items=assignedTasks(kind);
+  const followup=kind==='followup';
+  const ov=modal(`<h3>${taskTitles[kind]}</h3><div class="calendar-list">
+    ${items.map(row=>`<button class="btn ghost" data-task-row="${esc(row.id)}"><strong>${esc(label('persone',row.persona))}</strong>
+      · ${esc(fmt(followup?row.dataFollowUp:row.data))}
+      · ${esc((followup?row.prossimo:row.motivo)||row.stato||'Da gestire')}</button>`).join('')||'<p>Nessuna voce da gestire.</p>'}
+    </div>`,true);
+  $$('[data-task-row]',ov).forEach(button=>button.onclick=()=>{
+    ov.remove();
+    openRecord(followup?'colloqui':'richieste',button.dataset.taskRow,null,()=>openAssignedTasks(kind));
+  });
 }
 
 window.logoFail=logoFail;
