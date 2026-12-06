@@ -238,7 +238,7 @@ const DB={
   remove(c,id){const a=this.all(c),i=a.findIndex(x=>x.id===id);if(i>=0){a.splice(i,1);deleteDoc(doc(fs,c,id)).catch(werr);Audit.log('elimina',c,id)}},
   save(){},
   importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
-  start(){const first=new Set();return Promise.all(COLLS.filter(c=>c!=='calendarioAppuntamenti'||can('calendario')).map(c=>new Promise(res=>{
+  start(){const first=new Set();return Promise.all(COLLS.filter(c=>(c!=='calendarioAppuntamenti'||can('calendario'))&&(c!=='schedeAssistiti'||(can('persone')&&role()!=='ascolto'))).map(c=>new Promise(res=>{
     const ref=collection(fs,c);
     let source=ref;
     if(c==='disponibilitaVolontari'&&!isStaffAdmin())source=can('calendarioOperatori')?
@@ -1064,17 +1064,21 @@ function openIntake(id,onSaved){
     }});
 }
 
-function openIntakeDetails(id){
+function openIntakeDetails(id,appointmentId){
   const base=DB.get('persone',id);
   if(!base)return;
   const limited=role()==='ascolto';
+  const appointment=limited?DB.get('appuntamenti',appointmentId):null;
+  if(limited&&(!appointment||appointment.persona!==id||appointment.operatore!==Auth.user.id||appointment.stato==='Annullato')){
+    toast('Apri la scheda da un appuntamento assegnato a te.');return;
+  }
   const p=limited?base:fullSheet(base);
   const ov=modal(`<h3>${esc(p.nome)} ${esc(p.cognome)}</h3><p>Codice scheda ${esc(p.codiceScheda||'—')}</p>
     <div class="toolbar">${can('persone')?'<button class="btn" data-edit>Modifica</button>':''}
     ${limited?'':'<button class="btn ghost" data-pdf>Anteprima PDF</button>'}
     ${can('agenda')?'<button class="btn ghost" data-book>Nuovo appuntamento</button>':''}</div>
     ${['admin','coordinatore','ascolto'].includes(role())?`<div class="toolbar">${fieldHTML(F('faseScheda','Percorso','select',{o:OPT.percorso}),p.percorso)}</div>`:''}
-    ${limited?`<p>Recapito: ${esc(p.telefono||'—')} · Componenti nucleo: ${esc(p.nucleo||'—')}</p>`:sheetSummary(p)}`,true);
+    ${limited?'<div data-assigned-sheet role="status">Caricamento scheda del Front Office…</div>':sheetSummary(p)}`,true);
   const edit=$('[data-edit]',ov);
   if(edit)edit.onclick=()=>{ov.remove();openIntake(id)};
   const pdf=$('[data-pdf]',ov);
@@ -1085,7 +1089,27 @@ function openIntakeDetails(id){
     catch(e){werr(e)}
   };
   const book=$('[data-book]',ov);
-  if(book)book.onclick=()=>{ov.remove();openScheduler({persona:id},null,()=>openIntakeDetails(id));};
+  if(book)book.onclick=()=>{ov.remove();openScheduler({persona:id},null,()=>openIntakeDetails(id,appointmentId));};
+  if(limited)loadAssignedIntake(ov,p,appointmentId,Auth.user.id);
+}
+
+async function loadAssignedIntake(ov,base,appointmentId,operator){
+  const host=$('[data-assigned-sheet]',ov);
+  try{
+    await setDoc(doc(fs,'accessiSchede',operator,'persone',base.id),{appuntamento:appointmentId});
+    const result=await getDocFromServer(doc(fs,'schedeAssistiti',base.id));
+    if(!ov.isConnected||Auth.user?.id!==operator||role()!=='ascolto')return;
+    host.removeAttribute('role');
+    const sheet={...base,...result.data()};
+    host.innerHTML=(result.exists()?'':'<p>Questa persona ha solo i dati anagrafici di base.</p>')+
+      sheetSummary(sheet)+(sheet.emailPromemoria?`<p><b>Email per promemoria:</b> ${esc(sheet.emailPromemoria)}</p>`:'');
+  }catch(error){
+    const retry=document.createElement('button');
+    retry.className='btn ghost';retry.textContent='Riprova';
+    host.textContent=error.code==='permission-denied'?'Scheda non disponibile per questo appuntamento. ':'Scheda non caricata. ';
+    retry.onclick=()=>{host.textContent='Caricamento scheda del Front Office…';loadAssignedIntake(ov,base,appointmentId,operator)};
+    host.append(retry);
+  }
 }
 
 async function showIntakePdf(p){
@@ -1286,11 +1310,12 @@ function openListeningAppointment(id){
   const ov=modal(`<h3>${esc(label('persone',a.persona))}</h3>
     <p>${esc(fmt(a.data))} · ${esc(a.ora||'Ora da definire')} · ${esc(a.stato||'')}</p>
     ${a.categoria?`<p>${esc(a.categoria)} · ${esc(a.oggetto)}${a.volontario?` · ${esc(label('volontari',a.volontario))}`:''}</p>`:''}
-    <div class="toolbar"><button class="btn ghost" data-intake>Scheda compilata</button>
+    <div class="toolbar">${a.stato!=='Annullato'?'<button class="btn ghost" data-intake>Scheda compilata</button>':''}
     ${!a.followup&&['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
     ${canVerify?'<button class="btn" data-verify-followup>Conferma esito follow-up</button>':''}
     ${appointmentPending(a)?'<button class="btn" data-outcome="Effettuato">Segna effettuato</button><button class="btn ghost" data-outcome="Mancata presentazione">Mancata presentazione</button>':''}</div>`,true);
-  $('[data-intake]',ov).onclick=()=>{ov.remove();openIntakeDetails(a.persona)};
+  const intake=$('[data-intake]',ov);
+  if(intake)intake.onclick=()=>{ov.remove();openIntakeDetails(a.persona,id)};
   const interview=$('[data-interview]',ov);
   if(interview)interview.onclick=()=>{ov.remove();openRecord('colloqui',null,{persona:a.persona,data:a.data,operatore:Auth.user.id})};
   const verify=$('[data-verify-followup]',ov);
@@ -1702,9 +1727,11 @@ function openCalendarAppointment(day,id){
     <p>${esc(fmt(appointment.data))} · ${esc(appointment.ora||'Ora da definire')}${detailed&&appointment.durata?` · ${esc(appointment.durata)} min`:''}</p>
     ${detailed?`<p>${esc(appointment.volontario?label('volontari',appointment.volontario):label('utenti',appointment.operatore)||'—')} · ${esc(appointment.stato||'')}</p>${appointment.categoria?`<p>${esc(appointment.categoria)} · ${esc(appointment.oggetto)}</p>`:''}`:appointmentCancelled(appointment)?'<p>Annullato</p>':''}
     <div class="toolbar"><button class="btn ghost" data-return>Torna al giorno</button>
-    ${detailed?`<button class="btn ghost" data-edit>Modifica</button>${!appointmentCancelled(appointment)?'<button class="btn" data-remind>Invia promemoria</button><button class="btn danger" data-cancel>Elimina appuntamento</button>':''}`:''}</div>`);
+    ${detailed?`${role()==='ascolto'&&!appointmentCancelled(appointment)?'<button class="btn ghost" data-intake-cal>Scheda compilata</button>':''}<button class="btn ghost" data-edit>Modifica</button>${!appointmentCancelled(appointment)?'<button class="btn" data-remind>Invia promemoria</button><button class="btn danger" data-cancel>Elimina appuntamento</button>':''}`:''}</div>`);
   $('[data-return]',ov).onclick=()=>{ov.remove();openCalendarDay(day)};
   if(!detailed)return;
+  const intake=$('[data-intake-cal]',ov);
+  if(intake)intake.onclick=()=>{ov.remove();openIntakeDetails(appointment.persona,id)};
   $('[data-edit]',ov).onclick=()=>{ov.remove();openRecord('appuntamenti',id,null,a=>openCalendarAppointment(a.data,id))};
   const reminder=$('[data-remind]',ov),cancel=$('[data-cancel]',ov);
   if(reminder)reminder.onclick=()=>{ov.remove();openReminder(appointment,()=>openCalendarAppointment(day,id),'Torna all’appuntamento')};
