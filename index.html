@@ -380,9 +380,11 @@ const S={
  colloqui:{title:'Colloqui (scheda colloquio)',sing:'colloquio',sort:'data',
   fields:[F('persona','Persona','ref',{ref:'persone',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('operatore','Operatore','ref',{ref:'utenti',def:'__me',list:1}),
    F('bisogni','Bisogni emersi','textarea'),F('capacita','Capacità e talenti','textarea'),F('valutazione','Valutazione','textarea'),
-   F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data follow-up','date',{list:1})],
+   F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data del prossimo contatto (facoltativa)','date',{list:1})],
   extra:[{l:'Follow-up',h:r=>r.dataFollowUp||r.appuntamentoFollowup?esc(followUpState(r)):'—'}],
-  actions:[{l:'Gestisci follow-up',show:r=>r.dataFollowUp||r.appuntamentoFollowup,fn:id=>openFollowUpDetails(DB.get('colloqui',id))}],
+  actions:[
+    {l:'Fissa appuntamento',show:r=>!r.dataFollowUp&&!r.appuntamentoFollowup&&followUpState(r)==='Da gestire',fn:id=>openFollowUpBooking(DB.get('colloqui',id))},
+    {l:'Gestisci follow-up',show:r=>r.dataFollowUp||r.appuntamentoFollowup,fn:id=>openFollowUpDetails(DB.get('colloqui',id))}],
   after(r){const p=DB.get('persone',r.persona);if(!p)return;const patch={};if(r.esito==='Chiusura')patch.statoPratica='Chiusa';else if(['Aperta','Programmato'].includes(p.statoPratica))patch.statoPratica='In corso';if(p.percorso==='Accogliere')patch.percorso='Ascoltare';if(Object.keys(patch).length)DB.update('persone',p.id,patch)}},
  comunicazioni:{title:'Registro comunicazioni',sing:'comunicazione',sort:'data',noEdit:1,
   fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('persona','Destinatario','ref',{ref:'persone',list:1}),
@@ -524,10 +526,10 @@ function readForm(fields,form){
   }
   return o;
 }
-function openForm({title,fields,values,onSave,hook,wide}){
+function openForm({title,fields,values,onSave,hook,wide,schedule}){
   values=values||{};
   const ov=document.createElement('div');ov.className='overlay';
-  ov.innerHTML=`<div class="modal${wide?' wide':''}"><h3>${esc(title)}</h3><form autocomplete="off"><div class="grid">${fields.map((f,i)=>(f.group&&f.group!==fields[i-1]?.group?`<h4 class="full" style="margin:.6rem 0 0">${esc(f.group)}</h4>`:'')+fieldHTML(f,values[f.k])).join('')}</div><div class="err"></div><div class="actions"><button type="button" class="btn ghost" data-c>Annulla</button><button class="btn">Salva</button></div></form></div>`;
+  ov.innerHTML=`<div class="modal${wide?' wide':''}"><h3>${esc(title)}</h3><form autocomplete="off"><div class="grid">${fields.map((f,i)=>(f.group&&f.group!==fields[i-1]?.group?`<h4 class="full" style="margin:.6rem 0 0">${esc(f.group)}</h4>`:'')+fieldHTML(f,values[f.k])).join('')}</div><div class="err"></div><div class="actions"><button type="button" class="btn ghost" data-c>Annulla</button><button class="btn" type="submit">Salva</button>${schedule?'<button type="submit" class="btn ghost" data-schedule>Salva e fissa appuntamento</button>':''}</div></form></div>`;
   document.body.appendChild(ov);
   const form=$('form',ov),err=$('.err',ov);
   initItems(form,values);if(hook)hook(form,ov);
@@ -537,12 +539,12 @@ function openForm({title,fields,values,onSave,hook,wide}){
     const obj=readForm(fields,form);
     const miss=fields.find(f=>f.req&&f.t!=='check'&&(obj[f.k]===''||obj[f.k]===undefined));
     if(miss){err.textContent=`Compila il campo: ${miss.l}`;return}
-    const submit=$('button[type=submit],button:not([type])',form);
-    if(submit.disabled)return;
-    submit.disabled=true;$('[data-c]',ov).disabled=true;
-    try{const r=await onSave(obj);if(r){err.textContent=r}else ov.remove()}
+    const buttons=$$('button[type=submit], [data-c]',form);
+    if(buttons.some(button=>button.disabled))return;
+    buttons.forEach(button=>button.disabled=true);
+    try{const r=await onSave(obj,e.submitter?.hasAttribute('data-schedule')===true);if(r){err.textContent=r}else ov.remove()}
     catch(e){console.error(e);err.textContent='Salvataggio non riuscito. Verifica la connessione e riprova.'}
-    finally{submit.disabled=false;$('[data-c]',ov).disabled=false}
+    finally{buttons.forEach(button=>button.disabled=false)}
   };
   const first=$('input,select,textarea',form);if(first&&!values.id)first.focus();
   return ov;
@@ -556,7 +558,8 @@ function openRecord(coll,id,prefill,after){
   if(owner&&old&&old[owner]!==Auth.user.id)return;
   const fields=visibleFields(sc).filter(f=>f.k!==owner);
   const editingAppointment=coll==='appuntamenti'&&old;
-  openForm({title:(old?'Modifica ':'Nuovo/a ')+sc.sing,fields,values:Object.assign({},old||{},prefill||{}),wide:fields.length>6,
+  const schedule=coll==='colloqui'&&(!old||followUpState(old)==='Da gestire');
+  openForm({title:(old?'Modifica ':'Nuovo/a ')+sc.sing,fields,values:Object.assign({},old||{},prefill||{}),wide:fields.length>6,schedule,
     hook:editingAppointment?form=>{
       const op=$('#f_operatore',form);
       const choices=DB.all('utenti').filter(u=>(u.attivo&&u.ruolo==='ascolto')||u.id===old.operatore);
@@ -568,7 +571,7 @@ function openRecord(coll,id,prefill,after){
         if(old.distribuzione)$('#f_data',form).readOnly=true;
       }
     }:sc.hook,
-    onSave:async obj=>{
+    onSave:async (obj,bookNext)=>{
       if(editingAppointment&&['persona','data','ora','operatore'].some(k=>obj[k]!==String(old[k]||''))&&(!obj.ora||!obj.operatore))return 'Indica ora e operatore.';
       if(owner)obj[owner]=Auth.user.id;
       const e=sc.before&&await sc.before(obj,old);if(e)return e;
@@ -577,9 +580,21 @@ function openRecord(coll,id,prefill,after){
         const result=await updateAgendaRecord(id,obj);
         if(result.error)return result.error;
         rec=result.record;
+      }else if(coll==='colloqui'&&bookNext){
+        const reference=old?doc(fs,coll,id):doc(collection(fs,coll));
+        const stamp=new Date().toISOString();
+        const patch={...obj,...(old?{modificatoIl:stamp,modificatoDa:Auth.user.username}:
+          {id:reference.id,creatoIl:stamp,creatoDa:Auth.user.username})};
+        if(old)await setDoc(reference,patch,{merge:true});
+        else await setDoc(reference,patch);
+        rec={...old,...patch,id:reference.id};
+        Audit.log(old?'modifica':'crea',coll,reference.id);
       }else if(coll==='eventi')rec=await saveCalendarEvent(old,obj);
       else if(old){DB.update(coll,id,obj);rec=DB.get(coll,id)}else rec=DB.add(coll,obj);
-      if(sc.after)sc.after(rec,old);if(after)after(rec);refresh();toast('Salvato');
+      if(sc.after)sc.after(rec,old);
+      if(bookNext&&schedule)openFollowUpBooking(rec);
+      else if(after)after(rec);
+      refresh();toast('Salvato');
     }});
 }
 function modal(html,wide){
@@ -1906,7 +1921,7 @@ async function openFollowUpBooking(record){
     F('oggetto','Bene, servizio o consulenza','text',{req:1}),
     F('data','Data','date',{req:1}),F('ora','Ora','time',{req:1}),
   ];
-  openForm({title:'Appuntamento di follow-up · '+label('persone',record.persona),fields,wide:true,
+  openForm({title:'Fissa appuntamento · '+label('persone',record.persona),fields,wide:true,
     values:{categoria:'Bene ordinario',data:record.dataFollowUp||romeNow().slice(0,10)},
     hook(form){
       const el=key=>$('#f_'+key,form);
