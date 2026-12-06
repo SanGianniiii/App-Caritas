@@ -383,6 +383,8 @@ const S={
    F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data del prossimo contatto (facoltativa)','date',{list:1})],
   extra:[{l:'Follow-up',h:r=>r.dataFollowUp||r.appuntamentoFollowup?esc(followUpState(r)):'—'}],
   actions:[
+    {l:'Appuntamento collegato',show:r=>role()==='ascolto'&&!!r.appuntamentoOrigine&&
+      DB.get('appuntamenti',r.appuntamentoOrigine)?.operatore===Auth.user.id,fn:id=>openListeningAppointment(DB.get('colloqui',id).appuntamentoOrigine)},
     {l:'Fissa appuntamento',show:r=>!r.dataFollowUp&&!r.appuntamentoFollowup&&followUpState(r)==='Da gestire',fn:id=>openFollowUpBooking(DB.get('colloqui',id))},
     {l:'Gestisci follow-up',show:r=>r.dataFollowUp||r.appuntamentoFollowup,fn:id=>openFollowUpDetails(DB.get('colloqui',id))}],
   after(r){const p=DB.get('persone',r.persona);if(!p)return;const patch={};if(r.esito==='Chiusura')patch.statoPratica='Chiusa';else if(['Aperta','Programmato'].includes(p.statoPratica))patch.statoPratica='In corso';if(p.percorso==='Accogliere')patch.percorso='Ascoltare';if(Object.keys(patch).length)DB.update('persone',p.id,patch)}},
@@ -556,7 +558,8 @@ function openRecord(coll,id,prefill,after){
   if(id&&!old)return;
   const owner=role()==='ascolto'?({richieste:'responsabile',colloqui:'operatore'})[coll]:null;
   if(owner&&old&&old[owner]!==Auth.user.id)return;
-  const fields=visibleFields(sc).filter(f=>f.k!==owner);
+  const interviewMeeting=coll==='colloqui'?(old?.appuntamentoOrigine||prefill?.appuntamentoOrigine):null;
+  const fields=visibleFields(sc).filter(f=>f.k!==owner&&!(interviewMeeting&&['persona','operatore'].includes(f.k)));
   const editingAppointment=coll==='appuntamenti'&&old;
   const followUp=editingAppointment?appointmentFollowUp(old):null;
   const editableContact=followUp&&(isStaffAdmin()||(role()==='ascolto'&&followUp.operatore===Auth.user.id));
@@ -568,7 +571,8 @@ function openRecord(coll,id,prefill,after){
       const choices=DB.all('utenti').filter(u=>(u.attivo&&u.ruolo==='ascolto')||u.id===old.operatore);
       op.innerHTML='<option value="">Seleziona</option>'+choices.map(u=>`<option value="${esc(u.id)}">${esc(label('utenti',u.id))}</option>`).join('');
       op.value=old.operatore||'';
-      if(old.followup){
+      if(role()==='ascolto')op.disabled=true;
+      if(old.followup||old.colloquioOrigine){
         op.disabled=true;
         $('#f_persona',form).disabled=true;
         if(old.distribuzione)$('#f_data',form).readOnly=true;
@@ -583,7 +587,11 @@ function openRecord(coll,id,prefill,after){
         const result=await updateAgendaRecord(id,obj);
         if(result.error)return result.error;
         rec=result.record;
-      }else if(coll==='colloqui'&&bookNext){
+      }else if(coll==='colloqui'&&interviewMeeting&&!old){
+        const result=await saveLinkedInterview(interviewMeeting,obj);
+        if(result.error)return result.error;
+        rec=result.record;
+      }else if(coll==='colloqui'){
         const reference=old?doc(fs,coll,id):doc(collection(fs,coll));
         const stamp=new Date().toISOString();
         const patch={...obj,...(old?{modificatoIl:stamp,modificatoDa:Auth.user.username}:
@@ -591,6 +599,8 @@ function openRecord(coll,id,prefill,after){
         if(old)await setDoc(reference,patch,{merge:true});
         else await setDoc(reference,patch);
         rec={...old,...patch,id:reference.id};
+        const index=DB.all(coll).findIndex(row=>row.id===reference.id);
+        if(index<0)DB.all(coll).push(rec);else DB.all(coll)[index]=rec;
         Audit.log(old?'modifica':'crea',coll,reference.id);
       }else if(coll==='eventi')rec=await saveCalendarEvent(old,obj);
       else if(old){DB.update(coll,id,obj);rec=DB.get(coll,id)}else rec=DB.add(coll,obj);
@@ -659,7 +669,7 @@ function cell(f,r){
 }
 function renderSection(host,coll,ro){
   const sc=S[coll],fields=visibleFields(sc).filter(f=>f.list),extra=sc.extra||[];
-  const canDel=!ro&&isStaffAdmin()&&!sc.noDelete;
+  const canDel=!ro&&(isStaffAdmin()||(coll==='colloqui'&&role()==='ascolto'))&&!sc.noDelete;
   host.innerHTML=`${sc.note?`<div class="banner">${esc(sc.note)}</div>`:''}
    <div class="toolbar"><input class="search" placeholder="Cerca…" value="${esc(state.q[coll]||'')}">${ro?'':'<button class="btn" data-new>+ Nuovo/a</button>'}${(sc.buttons||[]).map((b,i)=>`<button class="btn gold" data-b="${i}">${esc(b.l)}</button>`).join('')}<span class="sp"></span>${front()?'':'<button class="btn ghost small noprint" data-csv>Esporta CSV</button>'}</div>
    <div class="tablewrap"><table><thead><tr>${fields.map(f=>`<th>${esc(f.l.replace(/\s*\(.*\)/,''))}</th>`).join('')}${extra.map(x=>`<th>${esc(x.l)}</th>`).join('')}<th></th></tr></thead><tbody></tbody></table></div>`;
@@ -683,6 +693,7 @@ function renderSection(host,coll,ro){
   tb.onclick=e=>{
     const t=e.target.closest('button');if(!t)return;const id=t.closest('tr').dataset.id;
     if(t.dataset.e!==undefined)openRecord(coll,id);
+    else if(t.dataset.d!==undefined&&coll==='colloqui')deleteInterview(id);
     else if(t.dataset.d!==undefined){UI.confirm('Questa operazione non può essere annullata.',{title:'Eliminare questo elemento?',ok:'Elimina',danger:true}).then(async y=>{
       if(!y)return;
       if(['persone','appuntamenti','eventi'].includes(coll)){
@@ -1186,11 +1197,11 @@ async function updateAgendaRecord(id,patch,guard){
     if(!snapshot.exists())return {error:'L’appuntamento non esiste più.'};
     const settings=await tx.get(durationRef());
     const current=snapshot.data();
-    if(guard&&(current.operatore!==guard.operatore||(guard.pending&&!appointmentPending(current))))
+    if(guard&&((guard.operatore&&current.operatore!==guard.operatore)||(guard.pending&&!appointmentPending(current))))
       return {error:'L’appuntamento è stato aggiornato da un altro operatore.'};
     const duration=durationOf(settings.data()?.minuti);
     const next={...current,...appointmentPatch,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
-    if(next.followup&&(next.persona!==current.persona||next.operatore!==current.operatore))
+    if((next.followup||next.colloquioOrigine)&&(next.persona!==current.persona||next.operatore!==current.operatore))
       return {error:'Persona e operatore restano collegati al colloquio di origine.'};
     if(next.distribuzione&&(next.data!==current.data||next.persona!==current.persona))
       return {error:'Data e persona seguono la distribuzione collegata.'};
@@ -1287,7 +1298,7 @@ async function cancelAppointment(id,after){
   if(!await UI.confirm('Annullare l’appuntamento e liberare la fascia? Rimarrà nello storico come annullato.',
     {title:'Annulla appuntamento',ok:'Annulla appuntamento',danger:true}))return;
   try{
-    const result=await updateAgendaRecord(id,{stato:'Annullato'});
+    const result=await updateAgendaRecord(id,{stato:'Annullato'},{pending:true,operatore:role()==='ascolto'?Auth.user.id:null});
     if(result.error){toast(result.error);return}
     if(after)after();
     refresh();toast('Appuntamento annullato');
@@ -1334,6 +1345,7 @@ function renderListeningAppointments(host){
 function openListeningAppointment(id){
   const a=DB.get('appuntamenti',id);
   if(role()!=='ascolto'||!a||a.operatore!==Auth.user.id)return;
+  const interviewRecord=a.colloquioOrigine&&DB.get('colloqui',a.colloquioOrigine);
   const bookedFollowUp=a.followup&&DB.get('colloqui',a.followup);
   const canVerify=a.stato==='Effettuato'&&bookedFollowUp?.appuntamentoFollowup===a.id&&followUpState(bookedFollowUp)==='Appuntamento fissato';
   const ov=modal(`<h3>${esc(label('persone',a.persona))}</h3>
@@ -1341,13 +1353,23 @@ function openListeningAppointment(id){
     ${appointmentContactDate(a)}
     ${a.categoria?`<p>${esc(a.categoria)} · ${esc(a.oggetto)}${a.volontario?` · ${esc(label('volontari',a.volontario))}`:''}</p>`:''}
     <div class="toolbar">${a.stato!=='Annullato'?'<button class="btn ghost" data-intake>Scheda compilata</button>':''}
-    ${!a.followup&&['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
+    <button class="btn ghost" data-edit-meeting>Modifica appuntamento</button>
+    ${appointmentPending(a)?'<button class="btn danger" data-cancel-meeting>Annulla appuntamento</button>':''}
+    ${interviewRecord?'<button class="btn ghost" data-edit-interview>Modifica colloquio</button><button class="btn danger" data-delete-interview>Elimina colloquio</button>':''}
+    ${!interviewRecord&&!a.followup&&['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
     ${canVerify?'<button class="btn" data-verify-followup>Conferma esito follow-up</button>':''}
     ${appointmentPending(a)?'<button class="btn" data-outcome="Effettuato">Segna effettuato</button><button class="btn ghost" data-outcome="Mancata presentazione">Mancata presentazione</button>':''}</div>`,true);
   const intake=$('[data-intake]',ov);
   if(intake)intake.onclick=()=>{ov.remove();openIntakeDetails(a.persona,id)};
+  const back=()=>openListeningAppointment(id);
+  $('[data-edit-meeting]',ov).onclick=()=>{ov.remove();openRecord('appuntamenti',id,null,back)};
+  const cancel=$('[data-cancel-meeting]',ov);
+  if(cancel)cancel.onclick=async()=>{cancel.disabled=true;try{await cancelAppointment(id,()=>{ov.remove();back()})}finally{cancel.disabled=false}};
+  const edit=$('[data-edit-interview]',ov),remove=$('[data-delete-interview]',ov);
+  if(edit)edit.onclick=()=>{ov.remove();openRecord('colloqui',interviewRecord.id,null,back)};
+  if(remove)remove.onclick=async()=>{remove.disabled=true;try{await deleteInterview(interviewRecord.id,()=>{ov.remove();back()})}finally{remove.disabled=false}};
   const interview=$('[data-interview]',ov);
-  if(interview)interview.onclick=()=>{ov.remove();openRecord('colloqui',null,{persona:a.persona,data:a.data,operatore:Auth.user.id})};
+  if(interview)interview.onclick=()=>{ov.remove();openRecord('colloqui',null,{persona:a.persona,data:a.data,operatore:Auth.user.id,appuntamentoOrigine:id},back)};
   const verify=$('[data-verify-followup]',ov);
   if(verify)verify.onclick=()=>{ov.remove();openFollowUpVerification(a.followup)};
   const outcomes=$$('[data-outcome]',ov);
@@ -1752,6 +1774,7 @@ function openCalendarDay(day){
 function openCalendarAppointment(day,id){
   const appointment=calendarRows().find(a=>a.id===id);
   if(!appointment)return openCalendarDay(day);
+  if(role()==='ascolto'&&appointment.operatore===Auth.user.id&&!appointment.anonymous)return openListeningAppointment(id);
   const detailed=!appointment.anonymous&&canSeeCalendarDetails();
   const ov=modal(`<h3>${esc(appointmentName(appointment))}</h3>
     <p>${esc(fmt(appointment.data))} · ${esc(appointment.ora||'Ora da definire')}${detailed&&appointment.durata?` · ${esc(appointment.durata)} min`:''}</p>
@@ -2050,6 +2073,66 @@ function renderSupervision(host,heading){
   const metrics=[['Appuntamenti del mese','programma'],['Appuntamenti effettuati','effettuati'],['Follow-up in sospeso','inAttesa'],['Consegne del mese','consegne'],['Volontari attivi','volontari']];
   host.innerHTML=`<h2>${heading}</h2>${report?`<p>Periodo ${esc(report.mese)} · Aggiornato ${esc(new Date(report.aggiornato).toLocaleString('it-IT'))}</p>
     <div class="kpis">${metrics.map(([label,key])=>`<div class="kpi"><div class="l">${label}</div><div class="v">${esc(report[key])}</div></div>`).join('')}</div>`:'<p>Il riepilogo sarà visibile dopo la pubblicazione da parte di admin o coordinatore.</p>'}`;
+}
+
+async function saveLinkedInterview(appointmentId,fields){
+  const interview=doc(collection(fs,'colloqui'));
+  const booking=doc(fs,'appuntamenti',appointmentId);
+  const result=await runTransaction(fs,async tx=>{
+    const current=(await tx.get(booking)).data();
+    const version=await tx.get(agendaLock());
+    if(!current||current.operatore!==Auth.user.id||current.followup||
+      !['Programmato','Confermato','Effettuato'].includes(current.stato))return {error:'L’appuntamento non è più disponibile per il colloquio.'};
+    if(current.colloquioOrigine&&(await tx.get(doc(fs,'colloqui',current.colloquioOrigine))).exists())
+      return {error:'Per questo appuntamento esiste già un colloquio. Riapri l’appuntamento per modificarlo.'};
+    const stamp=new Date().toISOString();
+    const record={...fields,id:interview.id,persona:current.persona,operatore:current.operatore,appuntamentoOrigine:appointmentId,
+      creatoIl:stamp,creatoDa:Auth.user.username};
+    const appointment={...current,id:appointmentId,stato:'Effettuato',colloquioOrigine:interview.id,modificatoIl:stamp,modificatoDa:Auth.user.username};
+    tx.set(interview,record);
+    tx.set(booking,appointment);
+    tx.set(calendarPublicRef(appointmentId),calendarPublicEntry(appointment));
+    tx.set(agendaLock(),{revisione:(version.data()?.revisione||0)+1});
+    return {record,appointment};
+  });
+  if(result.record){
+    if(!DB.get('colloqui',interview.id))DB.all('colloqui').push(result.record);
+    Object.assign(DB.get('appuntamenti',appointmentId)||{},result.appointment);
+    Audit.log('crea','colloqui',interview.id);
+    Audit.log('modifica','appuntamenti',appointmentId);
+  }
+  return result;
+}
+
+async function deleteInterview(id,after){
+  if(!await UI.confirm('Eliminare il colloquio? L’appuntamento e il suo esito resteranno nello storico.',
+    {title:'Elimina colloquio',ok:'Elimina',danger:true}))return;
+  try{
+    const ref=doc(fs,'colloqui',id);
+    const error=await runTransaction(fs,async tx=>{
+      const record=(await tx.get(ref)).data();
+      if(!record)return 'Il colloquio non è più disponibile.';
+      if(!isStaffAdmin()&&!(role()==='ascolto'&&record.operatore===Auth.user.id))return 'Colloquio non assegnato.';
+      if(record.appuntamentoFollowup){
+        const followup=await tx.get(doc(fs,'appuntamenti',record.appuntamentoFollowup));
+        if(followup.exists()&&!followUpEnded(followup.data())&&!record.esitoFollowup)
+          return 'Prima annulla l’appuntamento di follow-up oppure confermane l’esito.';
+      }
+      const origin=record.appuntamentoOrigine?doc(fs,'appuntamenti',record.appuntamentoOrigine):null;
+      const meeting=origin?(await tx.get(origin)).data():null;
+      if(meeting?.colloquioOrigine===id&&(isStaffAdmin()||meeting.operatore===Auth.user.id)){
+        const version=await tx.get(agendaLock());
+        tx.update(origin,{colloquioOrigine:'',modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username});
+        tx.set(agendaLock(),{revisione:(version.data()?.revisione||0)+1});
+      }
+      tx.delete(ref);
+      return '';
+    });
+    if(error){toast(error);return}
+    DB.data.colloqui=DB.all('colloqui').filter(row=>row.id!==id);
+    Audit.log('elimina','colloqui',id);
+    refresh();if(after)after();toast('Colloquio eliminato');
+  }catch(error){werr(error)}
 }
 
 window.logoFail=logoFail;
