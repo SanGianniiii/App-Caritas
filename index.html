@@ -238,7 +238,7 @@ const DB={
   remove(c,id){const a=this.all(c),i=a.findIndex(x=>x.id===id);if(i>=0){a.splice(i,1);deleteDoc(doc(fs,c,id)).catch(werr);Audit.log('elimina',c,id)}},
   save(){},
   importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
-  start(){const first=new Set();return Promise.all(COLLS.map(c=>new Promise(res=>{
+  start(){const first=new Set();return Promise.all(COLLS.filter(c=>c!=='calendarioAppuntamenti'||can('calendario')).map(c=>new Promise(res=>{
     const ref=collection(fs,c);
     let source=ref;
     if(c==='disponibilitaVolontari'&&!isStaffAdmin())source=can('calendarioOperatori')?
@@ -312,7 +312,7 @@ const MODS=[
   {id:'impostazioni',l:'Impostazioni e backup'}
 ];
 const role=()=>Auth.user?Auth.user.ruolo:'';
-const can=m=>Auth.user&&ROLES[role()]&&((m==='calendario'||(m==='disponibilita'&&role()!=='parroco'))||(m==='calendarioOperatori'&&operatorCalendarRoles.includes(role()))||ROLES[role()].mods.includes(m));
+const can=m=>Auth.user&&ROLES[role()]&&(((m==='calendario'&&!['volontario','magazzino'].includes(role()))||(m==='disponibilita'&&role()!=='parroco'))||(m==='calendarioOperatori'&&operatorCalendarRoles.includes(role()))||ROLES[role()].mods.includes(m));
 const isStaffAdmin=()=>['admin','coordinatore'].includes(role());
 
 /* =====================================================================
@@ -380,8 +380,9 @@ const S={
  colloqui:{title:'Colloqui (scheda colloquio)',sing:'colloquio',sort:'data',
   fields:[F('persona','Persona','ref',{ref:'persone',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('operatore','Operatore','ref',{ref:'utenti',def:'__me',list:1}),
    F('bisogni','Bisogni emersi','textarea'),F('capacita','Capacità e talenti','textarea'),F('valutazione','Valutazione','textarea'),
-   F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data follow-up','date',{list:1}),F('followUpFatto','Follow-up svolto','check')],
-  actions:[{l:'Fissa follow-up',show:r=>!r.followUpFatto,fn:id=>openFollowUpBooking(DB.get('colloqui',id))}],
+   F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data follow-up','date',{list:1})],
+  extra:[{l:'Follow-up',h:r=>r.dataFollowUp||r.appuntamentoFollowup?esc(followUpState(r)):'—'}],
+  actions:[{l:'Gestisci follow-up',show:r=>r.dataFollowUp||r.appuntamentoFollowup,fn:id=>openFollowUpDetails(DB.get('colloqui',id))}],
   after(r){const p=DB.get('persone',r.persona);if(!p)return;const patch={};if(r.esito==='Chiusura')patch.statoPratica='Chiusa';else if(['Aperta','Programmato'].includes(p.statoPratica))patch.statoPratica='In corso';if(p.percorso==='Accogliere')patch.percorso='Ascoltare';if(Object.keys(patch).length)DB.update('persone',p.id,patch)}},
  comunicazioni:{title:'Registro comunicazioni',sing:'comunicazione',sort:'data',noEdit:1,
   fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('persona','Destinatario','ref',{ref:'persone',list:1}),
@@ -704,7 +705,7 @@ function kpis(){
   const eff=ap.filter(a=>a.stato==='Effettuato').length,prog=ap.filter(a=>a.stato!=='Annullato').length;
   add('agenda','Appuntamenti del mese',`${eff}/${prog}`,'effettuati / programmati',prog?sem(100-Math.round(eff/prog*100),30,60):'');
   const mn=ap.filter(a=>a.stato==='Mancata presentazione').length;add('agenda','Mancate presentazioni',mn,'nel mese',sem(mn,2,5));
-  const fu=DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&c.dataFollowUp<=t).length;add('colloqui','Follow-up scaduti',fu,'da effettuare',sem(fu,0,3),{task:'followup'});
+  const fu=DB.all('colloqui').filter(c=>pendingFollowUp(c)&&(c.dataFollowUp||DB.get('appuntamenti',c.appuntamentoFollowup)?.data||'9999')<=t).length;add('colloqui','Follow-up scaduti',fu,'da effettuare',sem(fu,0,3),{task:'followup'});
   add('persone','Pratiche attive',DB.all('persone').filter(p=>p.statoPratica!=='Chiusa').length,'persone/nuclei in carico');
   const al=magAlerts();add('magazzino','Beni sottoscorta',al.sotto.length,'sotto la soglia minima',sem(al.sotto.length,0,3));
   add('magazzino','Lotti in scadenza (30 gg)',al.scad.length,'verificare giacenza',sem(al.scad.length,0,3),{section:'movimenti'});
@@ -727,7 +728,7 @@ function renderDashboard(host){
   let html=`<h2>Buongiorno, ${esc(Auth.user.nome||Auth.user.username)}</h2>`;
   html+=`<div class="kpis">${listening?listeningTasks():''}${K.map((k,i)=>`<button type="button" class="kpi ${k.st}" data-kpi="${i}"><span class="l">${esc(k.l)}</span><strong class="v">${esc(k.v)}</strong><span class="s">${esc(k.s)}</span></button>`).join('')}</div><div class="cols">`;
   if(can('persone'))html+=`<div class="panel"><h3>Percorso della persona (fase attuale)</h3>${percorsoBars()}</div>`;
-  if(!listening&&can('colloqui')){const l=DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&c.dataFollowUp<=t).sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp)).slice(0,8);html+=`<div class="panel"><h3>Follow-up da fare</h3>${l.length?`<ul class="tl">${l.map(c=>`<li><button class="btn ghost small" data-kpi-record="colloqui" data-record-id="${esc(c.id)}">${fmt(c.dataFollowUp)} · ${esc(label('persone',c.persona))}</button><br><small>${esc(c.prossimo||c.esito||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessun follow-up in sospeso</div>'}</div>`}
+  if(!listening&&can('colloqui')){const l=DB.all('colloqui').filter(c=>pendingFollowUp(c)&&(c.dataFollowUp||DB.get('appuntamenti',c.appuntamentoFollowup)?.data||'9999')<=t).sort((a,b)=>String(a.dataFollowUp||'').localeCompare(String(b.dataFollowUp||''))).slice(0,8);html+=`<div class="panel"><h3>Follow-up da fare</h3>${l.length?`<ul class="tl">${l.map(c=>`<li><button class="btn ghost small" data-kpi-record="colloqui" data-record-id="${esc(c.id)}">${fmt(c.dataFollowUp)} · ${esc(label('persone',c.persona))}</button><br><small>${esc(c.prossimo||c.esito||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessun follow-up in sospeso</div>'}</div>`}
   if(!listening&&can('richieste')){const l=DB.all('richieste').filter(r=>r.stato!=='Chiusa'&&r.priorita==='Urgente').slice(0,8);html+=`<div class="panel"><h3>Richieste urgenti aperte</h3>${l.length?`<ul class="tl">${l.map(r=>`<li><button class="btn ghost small" data-kpi-record="richieste" data-record-id="${esc(r.id)}">${fmt(r.data)} · ${esc(label('persone',r.persona))}</button><br><small>${esc(r.motivo||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna urgenza aperta</div>'}</div>`}
   if(can('magazzino')){const a=magAlerts();html+=`<div class="panel"><h3>Allerte magazzino</h3>${(a.sotto.length||a.scad.length)?`<ul class="tl">${a.sotto.map(x=>`<li><b>Sottoscorta</b> · ${esc(x.nome)} (${giacenza(x.id)} ${esc(x.unita||'')})</li>`).join('')}${a.scad.map(m=>`<li><b>Scadenza ${fmt(m.scadenza)}</b> · ${esc(label('articoli',m.articolo))}${m.lotto?' lotto '+esc(m.lotto):''}</li>`).join('')}</ul>`:'<div class="empty">Nessuna allerta</div>'}</div>`}
   if(can('equipe')){const l=DB.all('azioni').filter(a=>a.stato!=='Completata').sort((a,b)=>String(a.scadenza||'9').localeCompare(String(b.scadenza||'9'))).slice(0,8);html+=`<div class="panel"><h3>Azioni Equipe aperte</h3>${l.length?`<ul class="tl">${l.map(a=>`<li><b>${a.scadenza?fmt(a.scadenza):'senza scadenza'}</b> · ${esc(a.decisione)}<br><small>${esc(a.responsabile||'')}</small></li>`).join('')}</ul>`:'<div class="empty">Nessuna azione aperta</div>'}</div>`}
@@ -1280,15 +1281,20 @@ function renderListeningAppointments(host){
 function openListeningAppointment(id){
   const a=DB.get('appuntamenti',id);
   if(role()!=='ascolto'||!a||a.operatore!==Auth.user.id)return;
+  const bookedFollowUp=a.followup&&DB.get('colloqui',a.followup);
+  const canVerify=a.stato==='Effettuato'&&bookedFollowUp?.appuntamentoFollowup===a.id&&followUpState(bookedFollowUp)==='Appuntamento fissato';
   const ov=modal(`<h3>${esc(label('persone',a.persona))}</h3>
     <p>${esc(fmt(a.data))} · ${esc(a.ora||'Ora da definire')} · ${esc(a.stato||'')}</p>
     ${a.categoria?`<p>${esc(a.categoria)} · ${esc(a.oggetto)}${a.volontario?` · ${esc(label('volontari',a.volontario))}`:''}</p>`:''}
     <div class="toolbar"><button class="btn ghost" data-intake>Scheda compilata</button>
     ${!a.followup&&['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
+    ${canVerify?'<button class="btn" data-verify-followup>Conferma esito follow-up</button>':''}
     ${appointmentPending(a)?'<button class="btn" data-outcome="Effettuato">Segna effettuato</button><button class="btn ghost" data-outcome="Mancata presentazione">Mancata presentazione</button>':''}</div>`,true);
   $('[data-intake]',ov).onclick=()=>{ov.remove();openIntakeDetails(a.persona)};
   const interview=$('[data-interview]',ov);
   if(interview)interview.onclick=()=>{ov.remove();openRecord('colloqui',null,{persona:a.persona,data:a.data,operatore:Auth.user.id})};
+  const verify=$('[data-verify-followup]',ov);
+  if(verify)verify.onclick=()=>{ov.remove();openFollowUpVerification(a.followup)};
   const outcomes=$$('[data-outcome]',ov);
   outcomes.forEach(b=>b.onclick=async()=>{
     outcomes.forEach(button=>button.disabled=true);
@@ -1765,8 +1771,8 @@ function assignedTasks(kind){
   const mine=role()==='ascolto';
   if(kind==='followup'){
     if(!can('colloqui'))return [];
-    return DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto&&
-      (mine?c.operatore===Auth.user.id:c.dataFollowUp<=today())).sort((a,b)=>a.dataFollowUp.localeCompare(b.dataFollowUp));
+    return DB.all('colloqui').filter(c=>pendingFollowUp(c)&&
+      (mine?c.operatore===Auth.user.id:(c.dataFollowUp||DB.get('appuntamenti',c.appuntamentoFollowup)?.data||'9999')<=today())).sort((a,b)=>String(a.dataFollowUp||'').localeCompare(String(b.dataFollowUp||'')));
   }
   if(!can('richieste'))return [];
   return DB.all('richieste').filter(r=>(!mine||r.responsabile===Auth.user.id)&&r.stato!=='Chiusa'&&(kind!=='urgenze'||r.priorita==='Urgente'));
@@ -1782,19 +1788,69 @@ function openAssignedTasks(kind){
   const ov=modal(`<h3>${kind==='followup'&&role()!=='ascolto'?'Follow-up scaduti':taskTitles[kind]}</h3><div class="calendar-list">
     ${items.map(row=>`<button class="btn ghost" data-task-row="${esc(row.id)}"><strong>${esc(label('persone',row.persona))}</strong>
       · ${esc(fmt(followup?row.dataFollowUp:row.data))}
-      · ${esc((followup?row.prossimo:row.motivo)||row.stato||'Da gestire')}</button>`).join('')||'<p>Nessuna voce da gestire.</p>'}
+      · ${esc(followup?followUpState(row):row.motivo||row.stato||'Da gestire')}${followup&&row.prossimo?` · ${esc(row.prossimo)}`:''}</button>`).join('')||'<p>Nessuna voce da gestire.</p>'}
     </div>`,true);
   $$('[data-task-row]',ov).forEach(button=>button.onclick=()=>{
     ov.remove();
     if(!followup)return openRecord('richieste',button.dataset.taskRow,null,()=>openAssignedTasks(kind));
     const record=items.find(r=>r.id===button.dataset.taskRow);
-    const detail=modal(`<h3>${esc(label('persone',record.persona))}</h3>
-      <p>${esc(fmt(record.dataFollowUp))} · ${esc(record.prossimo||'Da gestire')}</p>
-      <div class="toolbar"><button class="btn" data-book-followup>Fissa appuntamento</button>
-      <button class="btn ghost" data-edit-followup>Apri colloquio</button></div>`);
-    $('[data-book-followup]',detail).onclick=()=>{detail.remove();openFollowUpBooking(record)};
-    $('[data-edit-followup]',detail).onclick=()=>{detail.remove();openRecord('colloqui',record.id,null,()=>openAssignedTasks(kind))};
+    if(record)openFollowUpDetails(record);
   });
+}
+
+const followUpEnded=a=>['Annullato','Mancata presentazione'].includes(a?.stato);
+function followUpState(record){
+  if(record.appuntamentoFollowup){
+    if(record.followUpFatto&&record.esitoFollowup)return 'Esito verificato';
+    const appointment=DB.get('appuntamenti',record.appuntamentoFollowup);
+    return !appointment||followUpEnded(appointment)?'Da gestire':'Appuntamento fissato';
+  }
+  return record.followUpFatto?'Esito verificato':'Da gestire';
+}
+const pendingFollowUp=record=>Boolean(record.dataFollowUp||record.appuntamentoFollowup)&&followUpState(record)!=='Esito verificato';
+
+function openFollowUpDetails(record){
+  const appointment=record.appuntamentoFollowup&&DB.get('appuntamenti',record.appuntamentoFollowup);
+  const state=followUpState(record);
+  const detail=modal(`<h3>${esc(label('persone',record.persona))}</h3>
+    <p><strong>${esc(state)}</strong>${appointment?` · ${esc(fmt(appointment.data))} alle ${esc(appointment.ora)} · ${esc(appointment.stato)}`:''}</p>
+    <p>${esc(record.esitoFollowup||record.prossimo||'')}</p>
+    <div class="toolbar">${state==='Da gestire'?'<button class="btn" data-book-followup>Fissa appuntamento</button>':''}
+    ${state==='Appuntamento fissato'&&appointment?.stato==='Effettuato'?'<button class="btn" data-confirm-followup>Conferma esito</button>':''}
+    <button class="btn ghost" data-edit-followup>Apri colloquio</button></div>`);
+  const book=$('[data-book-followup]',detail);
+  if(book)book.onclick=()=>{detail.remove();openFollowUpBooking(record)};
+  const verify=$('[data-confirm-followup]',detail);
+  if(verify)verify.onclick=()=>{detail.remove();openFollowUpVerification(record.id)};
+  $('[data-edit-followup]',detail).onclick=()=>{detail.remove();openRecord('colloqui',record.id,null,()=>openAssignedTasks('followup'))};
+}
+
+function openFollowUpVerification(id){
+  const record=DB.get('colloqui',id);
+  if(!record||!['admin','coordinatore','ascolto'].includes(role())||
+    (role()==='ascolto'&&record.operatore!==Auth.user.id)||followUpState(record)!=='Appuntamento fissato')return;
+  const appointment=DB.get('appuntamenti',record.appuntamentoFollowup);
+  if(appointment?.stato!=='Effettuato')return;
+  openForm({title:'Conferma esito del follow-up',fields:[F('esitoFollowup','Nota sull’esito','textarea',{req:1})],
+    onSave:async ({esitoFollowup})=>{
+      if(esitoFollowup.length>2000)return 'La nota può contenere al massimo 2000 caratteri.';
+      const ref=doc(fs,'colloqui',id);
+      const result=await runTransaction(fs,async tx=>{
+        const current=(await tx.get(ref)).data();
+        if(!current||current.appuntamentoFollowup!==appointment.id||current.esitoFollowup||
+          (role()==='ascolto'&&current.operatore!==Auth.user.id))return null;
+        const meeting=(await tx.get(doc(fs,'appuntamenti',appointment.id))).data();
+        if(!meeting||meeting.stato!=='Effettuato'||meeting.followup!==id)return null;
+        const patch={followUpFatto:true,esitoFollowup,verificatoFollowupIl:new Date().toISOString()};
+        tx.update(ref,patch);
+        return patch;
+      });
+      if(!result)return 'L’appuntamento o il follow-up è stato aggiornato. Riapri la voce e verifica lo stato.';
+      Object.assign(record,result);
+      Audit.log('verifica follow-up','colloqui',id);
+      refresh();toast('Esito verificato');
+      openFollowUpDetails(record);
+    }});
 }
 
 const volunteerDuties=['Front Office','Magazzino','Specializzazione','Altro'];
@@ -1804,7 +1860,7 @@ const volunteerFits=(v,duty,skill)=>activeVolunteer(v)&&(!duty||v.mansione===dut
   (!skill||String(v.specializzazione||v.competenze||'').toLocaleLowerCase('it').includes(skill.toLocaleLowerCase('it').trim()));
 
 async function openFollowUpBooking(record){
-  if(!['admin','coordinatore','ascolto'].includes(role())||!record||record.followUpFatto)return;
+  if(!['admin','coordinatore','ascolto'].includes(role())||!record||followUpState(record)!=='Da gestire')return;
   if(role()==='ascolto'&&record.operatore!==Auth.user.id)return;
   const person=DB.get('persone',record.persona);
   if(!person){toast('Scheda della persona non disponibile');return}
@@ -1869,8 +1925,13 @@ async function openFollowUpBooking(record){
         const lock=await tx.get(agendaLock());
         const settings=await tx.get(durationRef());
         const interview=await tx.get(linked);
-        if(!interview.exists()||interview.data().followUpFatto||interview.data().persona!==record.persona||
-          (role()==='ascolto'&&interview.data().operatore!==Auth.user.id))return {error:'Il follow-up è già stato aggiornato.'};
+        const current=interview.data();
+        if(!current||current.esitoFollowup||(!current.appuntamentoFollowup&&current.followUpFatto)||current.persona!==record.persona||
+          (role()==='ascolto'&&current.operatore!==Auth.user.id))return {error:'Il follow-up è già stato aggiornato.'};
+        if(current.appuntamentoFollowup){
+          const previous=await tx.get(doc(fs,'appuntamenti',current.appuntamentoFollowup));
+          if(previous.exists()&&!followUpEnded(previous.data()))return {error:'Il follow-up ha già un appuntamento.'};
+        }
         if(distribution){
           const selected=(await tx.get(doc(fs,'distribuzioni',distribution))).data();
           if(!selected||selected.persona!==record.persona||selected.tipo!=='Ordinaria'||selected.esito!=='Pianificata'||selected.data!==patch.data)
@@ -1890,14 +1951,14 @@ async function openFollowUpBooking(record){
           (a.persona===appointment.persona||(appointment.volontario&&a.volontario===appointment.volontario))&&slotsOverlap(a,appointment,duration)))
           return {error:'La persona o il volontario ha già un appuntamento in quella fascia.'};
         tx.set(ref,appointment);
-        tx.update(linked,{followUpFatto:true,appuntamentoFollowup:ref.id,modificatoIl:appointment.creatoIl,modificatoDa:Auth.user.username});
+        tx.update(linked,{followUpFatto:false,appuntamentoFollowup:ref.id,modificatoIl:appointment.creatoIl,modificatoDa:Auth.user.username});
         tx.set(calendarPublicRef(ref.id),calendarPublicEntry(appointment));
         tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
         return {appointment};
       });
       if(result.error)return result.error;
       if(!DB.get('appuntamenti',ref.id))DB.all('appuntamenti').push(result.appointment);
-      record.followUpFatto=true;
+      Object.assign(record,{followUpFatto:false,appuntamentoFollowup:ref.id});
       Audit.log('crea','appuntamenti',ref.id);
       refresh();toast('Appuntamento di follow-up salvato');
       openReminder(result.appointment);
@@ -1911,7 +1972,7 @@ function supervisionTotals(){
   return {mese:ym,aggiornato:new Date().toISOString(),
     programma:appointments.filter(a=>a.stato!=='Annullato').length,
     effettuati:appointments.filter(a=>a.stato==='Effettuato').length,
-    inAttesa:DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto).length,
+    inAttesa:DB.all('colloqui').filter(pendingFollowUp).length,
     consegne:monthly('distribuzioni').filter(d=>d.esito==='Consegnata').length,
     volontari:DB.all('volontari').filter(activeVolunteer).length};
 }
