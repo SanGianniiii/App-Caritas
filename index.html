@@ -173,7 +173,7 @@ button.kpi span,button.kpi strong{display:block}
 
 <script type="module">
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
-import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
+import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail,deleteUser} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
 import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,or,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {firstSlot,romeNow,slotsOverlap} from "./agenda.mjs";
 import {monthDays,shiftMonth,liturgy} from "./calendario.mjs";
@@ -224,7 +224,7 @@ function download(name,content,type){const b=new Blob([content],{type:type||'tex
    Oggi: localStorage del browser. Per passare a Firebase/altro database
    basta riscrivere load(), save() e i metodi sotto mantenendo le stesse firme.
    ===================================================================== */
-const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario'];
+const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione'];
 const clean=o=>JSON.parse(JSON.stringify(o));
 const werr=e=>{console.error(e);toast('Salvataggio non riuscito (permessi o connessione)')};
 let rtm;function softRefresh(){clearTimeout(rtm);rtm=setTimeout(()=>{const a=document.activeElement;if(!Auth.user||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;refresh()},250)}
@@ -237,7 +237,7 @@ const DB={
   update(c,id,p){const o=this.get(c,id);if(!o)return null;Object.assign(o,p,{modificatoIl:new Date().toISOString(),modificatoDa:Auth.user?Auth.user.username:'sistema'});this.put(c,o);Audit.log('modifica',c,id);return o},
   remove(c,id){const a=this.all(c),i=a.findIndex(x=>x.id===id);if(i>=0){a.splice(i,1);deleteDoc(doc(fs,c,id)).catch(werr);Audit.log('elimina',c,id)}},
   save(){},
-  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
+  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
   start(){const first=new Set();return Promise.all(COLLS.map(c=>new Promise(res=>{
     const ref=collection(fs,c);
     let source=ref;
@@ -253,7 +253,7 @@ const DB={
     },e=>{console.warn(c,e.code);this.data[c]=this.data[c]||[];res()}))})))},
   stop(){this.unsubs.forEach(u=>u());this.unsubs=[];this.data={}}
 };
-const Audit={log(azione,coll,rec,dett){DB.put('audit',{id:uid(),ts:new Date().toISOString(),utente:Auth.user?Auth.user.username:'-',azione,coll:coll||'',rec:rec||'',dett:dett||''})}};
+const Audit={log(azione,coll,rec,dett){if(Auth.user?.ruolo==='parroco')return;DB.put('audit',{id:uid(),ts:new Date().toISOString(),utente:Auth.user?Auth.user.username:'-',azione,coll:coll||'',rec:rec||'',dett:dett||''})}};
 
 /* AUTENTICAZIONE: Firebase Authentication (email + password) */
 const toEmail=s=>{s=s.trim().toLowerCase();return s.includes('@')?s:s+'@caritas.local'};
@@ -278,9 +278,9 @@ const ALLMODS=['dashboard','persone','richieste','agenda','colloqui','comunicazi
 const ROLES={
   admin:{l:'Amministratore',mods:ALLMODS},
   parroco:{l:'Parroco / Supervisione',mods:['dashboard','equipe','report','audit']},
-  coordinatore:{l:'Coordinatore Caritas',mods:['dashboard','persone','richieste','agenda','colloqui','comunicazioni','magazzino','distribuzioni','inventario','volontari','formazione','donatori','eventi','rete','equipe','report','audit']},
-  frontoffice:{l:'Front Office',mods:['dashboard','persone','agenda']},
-  ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','richieste','agenda','colloqui','rete','comunicazioni']},
+  coordinatore:{l:'Coordinatore Caritas',mods:['dashboard','persone','richieste','agenda','colloqui','comunicazioni','magazzino','distribuzioni','inventario','volontari','formazione','donatori','eventi','rete','equipe','report','audit','utenti']},
+  frontoffice:{l:'Front Office',mods:['dashboard','persone','agenda','volontari']},
+  ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','richieste','agenda','colloqui','rete','comunicazioni','volontari']},
   magazzino:{l:'Responsabile magazzino',mods:['dashboard','magazzino','distribuzioni','inventario']},
   respvol:{l:'Responsabile volontari',mods:['dashboard','volontari','formazione']},
   respdon:{l:'Responsabile donatori/eventi',mods:['dashboard','donatori','eventi']},
@@ -312,7 +312,7 @@ const MODS=[
   {id:'impostazioni',l:'Impostazioni e backup'}
 ];
 const role=()=>Auth.user?Auth.user.ruolo:'';
-const can=m=>Auth.user&&ROLES[role()]&&(['calendario','disponibilita'].includes(m)||(m==='calendarioOperatori'&&operatorCalendarRoles.includes(role()))||ROLES[role()].mods.includes(m));
+const can=m=>Auth.user&&ROLES[role()]&&((m==='calendario'||(m==='disponibilita'&&role()!=='parroco'))||(m==='calendarioOperatori'&&operatorCalendarRoles.includes(role()))||ROLES[role()].mods.includes(m));
 const isStaffAdmin=()=>['admin','coordinatore'].includes(role());
 
 /* =====================================================================
@@ -381,6 +381,7 @@ const S={
   fields:[F('persona','Persona','ref',{ref:'persone',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('operatore','Operatore','ref',{ref:'utenti',def:'__me',list:1}),
    F('bisogni','Bisogni emersi','textarea'),F('capacita','Capacità e talenti','textarea'),F('valutazione','Valutazione','textarea'),
    F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data follow-up','date',{list:1}),F('followUpFatto','Follow-up svolto','check')],
+  actions:[{l:'Fissa follow-up',show:r=>!r.followUpFatto,fn:id=>openFollowUpBooking(DB.get('colloqui',id))}],
   after(r){const p=DB.get('persone',r.persona);if(!p)return;const patch={};if(r.esito==='Chiusura')patch.statoPratica='Chiusa';else if(['Aperta','Programmato'].includes(p.statoPratica))patch.statoPratica='In corso';if(p.percorso==='Accogliere')patch.percorso='Ascoltare';if(Object.keys(patch).length)DB.update('persone',p.id,patch)}},
  comunicazioni:{title:'Registro comunicazioni',sing:'comunicazione',sort:'data',noEdit:1,
   fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('persona','Destinatario','ref',{ref:'persone',list:1}),
@@ -403,8 +404,15 @@ const S={
   noDeleteIf:r=>r.scaricato,noEditIf:r=>r.scaricato,
   buttons:[{l:'Genera distribuzione mensile ordinaria',fn:()=>generaMensile()}]},
  volontari:{title:'Anagrafica volontari e operatori',sing:'volontario',sort:'cognome',asc:1,
-  fields:[F('cognome','Cognome','text',{req:1,list:1}),F('nome','Nome','text',{req:1,list:1}),F('telefono','Telefono','text',{list:1}),F('stato','Stato','select',{o:OPT.volstato,def:'Attivo',list:1}),F('dataInizio','Inizio servizio','date',{list:1}),
-   F('competenze','Competenze','textarea'),F('disponibilita','Disponibilità','textarea'),F('utente','Account di accesso collegato','ref',{ref:'utenti'})]},
+  fields:[F('cognome','Cognome','text',{req:1,list:1}),F('nome','Nome','text',{req:1,list:1}),F('telefono','Telefono','tel',{list:1}),F('email','Email','email',{list:1}),F('mansione','Mansione','select',{o:['Front Office','Magazzino','Specializzazione','Altro'],list:1}),F('specializzazione','Specializzazione (es. idraulico, medico, assicuratore)','text',{list:1}),F('stato','Stato','select',{o:OPT.volstato,def:'Attivo',list:1}),F('dataInizio','Inizio servizio','date',{list:1}),
+   F('competenze','Competenze','textarea'),F('disponibilita','Disponibilità','textarea'),F('utente','Account di accesso collegato','ref',{ref:'utenti'})],
+  before(o,old){
+    if(!o.mansione&&!old)return 'Seleziona la mansione del volontario.';
+    if(o.mansione==='Specializzazione'&&!o.specializzazione.trim())return 'Indica la specializzazione.';
+    if(!o.telefono&&!o.email)return 'Inserisci almeno un telefono o un indirizzo email.';
+    if(o.telefono&&!reminderLink('sms',o.telefono,'Promemoria'))return 'Inserisci un telefono valido.';
+    if(o.email&&!reminderLink('email',o.email,'Promemoria'))return 'Inserisci un indirizzo email valido.';
+  }},
  turni:{title:'Turni',sing:'turno',sort:'data',
   fields:[F('volontario','Volontario','ref',{ref:'volontari',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('fascia','Fascia','select',{o:OPT.fascia,list:1}),F('attivita','Attività','select',{o:OPT.attivita,list:1}),F('stato','Stato','select',{o:OPT.turnostato,def:'Programmato',list:1}),F('ore','Ore donate','number',{list:1})]},
  formazione:{title:'Formazione',sing:'sessione formativa',sort:'data',
@@ -553,6 +561,11 @@ function openRecord(coll,id,prefill,after){
       const choices=DB.all('utenti').filter(u=>(u.attivo&&u.ruolo==='ascolto')||u.id===old.operatore);
       op.innerHTML='<option value="">Seleziona</option>'+choices.map(u=>`<option value="${esc(u.id)}">${esc(label('utenti',u.id))}</option>`).join('');
       op.value=old.operatore||'';
+      if(old.followup){
+        op.disabled=true;
+        $('#f_persona',form).disabled=true;
+        if(old.distribuzione)$('#f_data',form).readOnly=true;
+      }
     }:sc.hook,
     onSave:async obj=>{
       if(editingAppointment&&['persona','data','ora','operatore'].some(k=>obj[k]!==String(old[k]||''))&&(!obj.ora||!obj.operatore))return 'Indica ora e operatore.';
@@ -745,8 +758,14 @@ function renderReport(host){
    <div class="cols"><div class="panel"><h3>Percorso della persona</h3>${percorsoBars()}</div>
    <div class="panel"><h3>Appuntamenti effettuati (ultimi 6 mesi)</h3>${bars(apm)}</div>
    <div class="panel"><h3>Donazioni per tipo</h3>${bars(dt)}</div></div>
-   ${isStaffAdmin()?`<div class="panel noprint"><h3>Esporta dati (CSV per Excel)</h3><div class="toolbar">${exp.filter(c=>can(modOf(c))).map(c=>`<button class="btn ghost small" data-x="${c}">${esc(SEC_LABEL[c])}</button>`).join('')}</div></div>`:''}`;
+   ${isStaffAdmin()?`<div class="panel noprint"><button class="btn" data-publish-report>Pubblica riepilogo per il parroco</button></div><div class="panel noprint"><h3>Esporta dati (CSV per Excel)</h3><div class="toolbar">${exp.filter(c=>can(modOf(c))).map(c=>`<button class="btn ghost small" data-x="${c}">${esc(SEC_LABEL[c])}</button>`).join('')}</div></div>`:''}`;
   $$('[data-x]',host).forEach(b=>b.onclick=()=>exportCSV(b.dataset.x));
+  const publish=$('[data-publish-report]',host);
+  if(publish)publish.onclick=async()=>{
+    publish.disabled=true;
+    try{await setDoc(doc(fs,'reportSupervisione','corrente'),supervisionTotals());toast('Riepilogo pubblicato')}
+    catch(e){werr(e)}finally{publish.disabled=false}
+  };
 }
 function modOf(c){const m=MODS.find(x=>x.secs&&x.secs.includes(c)&&!x.ro);return m?m.id:''}
 
@@ -797,41 +816,58 @@ function renderInvDettaglio(host,id){
 const genPw=()=>{const c='abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';const a=new Uint32Array(10);(window.crypto||{getRandomValues:x=>x.forEach((_,i)=>x[i]=Math.random()*4e9)}).getRandomValues(a);a.forEach(n=>s+=c[n%c.length]);return s};
 function renderUtenti(host){
   const l=DB.all('utenti').slice().sort((a,b)=>a.username.localeCompare(b.username));
-  host.innerHTML=`<h2>Utenti e accessi</h2><div class="banner">L'amministratore crea gli utenti assegnando nome utente, ruolo e una <b>password iniziale</b>. Al primo accesso l'utente deve sceglierne una propria.</div>
+  host.innerHTML=`<h2>Utenti e accessi</h2><div class="banner">Admin e coordinatore creano gli utenti assegnando nome utente, ruolo e una <b>password iniziale</b>. Al primo accesso l'utente deve sceglierne una propria.</div>
    <div class="toolbar"><button class="btn" id="bn">+ Nuovo utente</button></div>
-   <div class="tablewrap"><table><thead><tr><th>Nome utente</th><th>Nome</th><th>Ruolo</th><th>Stato</th><th></th></tr></thead><tbody>${l.map(u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b></td><td>${esc((u.cognome+' '+u.nome).trim())}</td><td>${esc(ROLES[u.ruolo]?ROLES[u.ruolo].l:u.ruolo)}</td><td>${u.attivo?'<span class="badge ok">Attivo</span>':'<span class="badge bad">Disattivato</span>'}${u.mustChange?' <span class="badge warn">Deve cambiare password</span>':''}</td><td class="acts"><button class="btn small ghost" data-e>Modifica</button><button class="btn small gold" data-r>Reimposta password</button></td></tr>`).join('')}</tbody></table></div>`;
+   <div class="tablewrap"><table><thead><tr><th>Nome utente</th><th>Nome</th><th>Ruolo</th><th>Stato</th><th></th></tr></thead><tbody>${l.map(u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b></td><td>${esc((u.cognome+' '+u.nome).trim())}</td><td>${esc(ROLES[u.ruolo]?ROLES[u.ruolo].l:u.ruolo)}</td><td>${u.attivo?'<span class="badge ok">Attivo</span>':'<span class="badge bad">Disattivato</span>'}${u.mustChange?' <span class="badge warn">Deve cambiare password</span>':''}</td><td class="acts">${role()==='admin'||u.ruolo!=='admin'?'<button class="btn small ghost" data-e>Modifica</button><button class="btn small gold" data-r>Reimposta password</button>':''}</td></tr>`).join('')}</tbody></table></div>`;
   $('#bn',host).onclick=()=>userForm();
   $('tbody',host).onclick=e=>{const t=e.target.closest('button');if(!t)return;const id=t.closest('tr').dataset.id;if(t.dataset.e!==undefined)userForm(id);else if(t.dataset.r!==undefined)resetPw(id)};
 }
-function roleOpts(){return Object.keys(ROLES).map(k=>`<option value="${k}">${esc(ROLES[k].l)}</option>`).join('')}
+function roleOpts(allowed){return allowed.map(k=>`<option value="${k}">${esc(ROLES[k].l)}</option>`).join('')}
 function userForm(id){
   const old=id?DB.get('utenti',id):null;
-  const fields=[F('username','Nome utente (es. mario.rossi) oppure email','text',{req:1}),F('nome','Nome','text'),F('cognome','Cognome','text'),F('telefono','Telefono per promemoria','tel',{req:!old}),F('email','Email per promemoria','email'),F('ruolo','Ruolo / livello di accesso','select',{o:Object.keys(ROLES),req:1})];
+  if(!isStaffAdmin()||(id&&!old)||(role()!=='admin'&&old?.ruolo==='admin'))return;
+  const allowed=Object.keys(ROLES).filter(r=>role()==='admin'||r!=='admin');
+  const fields=[F('username','Nome utente (es. mario.rossi) oppure email','text',{req:1}),F('nome','Nome','text'),F('cognome','Cognome','text'),F('telefono','Telefono per promemoria','tel',{req:!old}),F('email','Email per promemoria','email'),F('ruolo','Ruolo / livello di accesso','select',{o:allowed,req:1})];
   if(!old)fields.push(F('password','Password iniziale (min. 8 caratteri)','text',{req:1}));else fields.push(F('attivo','Utente attivo','check'));
   const ov=openForm({title:old?'Modifica utente':'Nuovo utente',fields,values:old?Object.assign({},old):{password:genPw(),ruolo:'volontario'},
     hook(form){
-      const s=$('#f_ruolo',form);s.innerHTML='<option value="">—</option>'+roleOpts();s.value=old?old.ruolo:'volontario';
+      const s=$('#f_ruolo',form);s.innerHTML='<option value="">—</option>'+roleOpts(allowed);s.value=old?old.ruolo:'volontario';
       if(old)$('#f_username',form).disabled=true;
       if(!old){const g=document.createElement('button');g.type='button';g.className='btn small ghost';g.textContent='Genera password casuale';g.onclick=()=>{$('#f_password',form).value=genPw()};$('#f_password',form).parentElement.appendChild(g)}
     },
     async onSave(o){
+      if(!allowed.includes(o.ruolo))return'Ruolo non autorizzato.';
       if((!old||o.telefono!==String(old.telefono||''))&&o.telefono&&!reminderLink('sms',o.telefono,'Promemoria'))
         return 'Inserisci un numero di telefono valido. Per i numeri esteri usa il prefisso internazionale.';
       if(old){
-        if(old.id===Auth.user.id&&(!o.attivo||o.ruolo!=='admin'))return'Non puoi disattivarti o toglierti il ruolo di amministratore.';
+        if(old.id===Auth.user.id&&(!o.attivo||o.ruolo!==old.ruolo))return'Non puoi disattivare il tuo account o cambiare il tuo ruolo.';
         const admins=DB.all('utenti').filter(u=>u.attivo&&u.ruolo==='admin'&&u.id!==old.id).length;
-        if(!admins&&(!o.attivo||o.ruolo!=='admin'))return'Deve restare almeno un amministratore attivo.';
-        DB.update('utenti',old.id,{nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,attivo:o.attivo});
+        if(old.ruolo==='admin'&&!admins&&(!o.attivo||o.ruolo!=='admin'))return'Deve restare almeno un amministratore attivo.';
+        const patch={nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,attivo:o.attivo,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
+        await setDoc(doc(fs,'utenti',old.id),patch,{merge:true});
+        Object.assign(old,patch);
+        Audit.log('modifica','utenti',old.id);
       }else{
         const u=o.username.trim().toLowerCase();
         if(!(u.includes('@')?/^[^\s@]+@[^\s@]+\.[^\s@]+$/:/^[a-z0-9._-]{3,40}$/).test(u))return'Nome utente non valido (3-40 caratteri: minuscole, numeri . _ -) oppure email non valida.';
         if(DB.all('utenti').some(x=>x.username===u))return'Nome utente già registrato.';
         if(o.password.length<8)return'La password iniziale deve avere almeno 8 caratteri.';
-        let cr;const sec=initializeApp(firebaseConfig,'sec'+Date.now());
-        try{cr=await createUserWithEmailAndPassword(getAuth(sec),toEmail(u),o.password);await signOut(getAuth(sec))}
-        catch(x){return x.code==='auth/email-already-in-use'?'Esiste già un account con questo nome utente (eliminalo prima da Firebase → Authentication).':'Creazione non riuscita ('+x.code+')'}
-        finally{deleteApp(sec)}
-        DB.add('utenti',{id:cr.user.uid,username:u,nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,attivo:true,mustChange:true});
+        const sec=initializeApp(firebaseConfig,'sec'+Date.now());
+        const secondary=getAuth(sec);
+        let cr;
+        try{
+          cr=await createUserWithEmailAndPassword(secondary,toEmail(u),o.password);
+          const profile={id:cr.user.uid,username:u,nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,attivo:true,mustChange:true,
+            creatoIl:new Date().toISOString(),creatoDa:Auth.user.username};
+          try{await setDoc(doc(fs,'utenti',cr.user.uid),profile)}
+          catch(error){
+            try{await deleteUser(cr.user)}catch{return 'Profilo non salvato. Controlla in Firebase Authentication se l’account va rimosso prima di riprovare.'}
+            return 'Profilo non salvato. Verifica le regole e riprova.';
+          }
+          if(!DB.get('utenti',profile.id))DB.all('utenti').push(profile);
+          Audit.log('crea','utenti',profile.id);
+        }catch(x){return x.code==='auth/email-already-in-use'?'Esiste già un account con questo nome utente.':'Creazione non riuscita ('+x.code+')'}
+        finally{await deleteApp(sec)}
         await UI.ok('',{title:'Utente creato',html:`<p>Comunica queste credenziali all'interessato: dovrà cambiare la password al primo accesso.</p><div class="cred">Nome utente<br><code>${esc(u)}</code><br><br>Password iniziale<br><code>${esc(o.password)}</code></div>`,copy:`Nome utente: ${u}\nPassword iniziale: ${o.password}`,ok:'Ho annotato le credenziali'});
       }
       refresh();
@@ -839,6 +875,7 @@ function userForm(id){
 }
 async function resetPw(id){
   const u=DB.get('utenti',id);
+  if(!u||!isStaffAdmin()||(role()!=='admin'&&u.ruolo==='admin'))return;
   if(!u.username.includes('@')){await UI.alert('',{title:'Reimpostazione non disponibile',html:`<p><b>${esc(u.username)}</b> non ha un'email, quindi la password non si può reimpostare da qui.</p><p style="text-align:left">Soluzione:<br>1. in Firebase → Authentication elimina l'utente <b>${esc(toEmail(u.username))}</b>;<br>2. in Firestore elimina il documento <b>utenti/${esc(u.id)}</b>;<br>3. ricrealo da "Nuovo utente" con una nuova password iniziale.</p>`});return}
   if(!await UI.confirm(`Verrà inviata un'email a ${u.username} con il link per scegliere una nuova password.`,{title:'Reimpostare la password?',ok:'Invia email'}))return;
   try{await sendPasswordResetEmail(fbAuth,u.username);Audit.log('reset password','utenti',id);UI.ok(`Email inviata a ${u.username}.`,{title:'Email inviata'})}catch(e){UI.err('Invio non riuscito ('+e.code+')',{title:'Errore'})}
@@ -936,8 +973,8 @@ function refresh(){
     }
   });
   const m=MODS.find(x=>x.id===state.mod);const sy=main.scrollTop;
-  if(m.id==='dashboard')return renderDashboard(main);
-  if(m.id==='report')return renderReport(main);
+  if(m.id==='dashboard')return role()==='parroco'?renderSupervision(main,'Cruscotto supervisione'):renderDashboard(main);
+  if(m.id==='report')return role()==='parroco'?renderSupervision(main,'Report supervisione'):renderReport(main);
   if(m.id==='inventario')return renderInventario(main);
   if(m.id==='utenti')return renderUtenti(main);
   if(m.id==='audit')return renderAudit(main);
@@ -946,11 +983,12 @@ function refresh(){
   if(m.id==='calendarioOperatori')return renderCalendar(main,true);
   if(m.id==='disponibilita')return renderAvailability(main);
   if(m.id==='agenda'&&(front()||role()==='ascolto'))return renderAgenda(main);
-  const secs=m.secs;const cur=secs.includes(state.sec[m.id])?state.sec[m.id]:secs[0];
+  const directory=m.id==='volontari'&&['ascolto','frontoffice'].includes(role());
+  const secs=directory?['volontari']:m.secs;const cur=secs.includes(state.sec[m.id])?state.sec[m.id]:secs[0];
   main.innerHTML=`<h2>${esc(m.l)}</h2><div id="alerts"></div>${secs.length>1?`<div class="tabs">${secs.map(s=>`<button data-s="${s}" class="${s===cur?'on':''}">${esc(SEC_LABEL[s])}</button>`).join('')}</div>`:''}<div id="sec"></div>`;
   if(m.id==='magazzino'){const a=magAlerts();if(a.sotto.length||a.scad.length)$('#alerts',main).innerHTML=`<div class="banner">⚠ ${a.sotto.length?a.sotto.length+' bene/i sottoscorta. ':''}${a.scad.length?a.scad.length+' lotto/i in scadenza entro 30 giorni (o già scaduti).':''}</div>`}
   $$('.tabs button',main).forEach(b=>b.onclick=()=>{state.sec[m.id]=b.dataset.s;refresh()});
-  renderSection($('#sec',main),cur,!!m.ro);
+  renderSection($('#sec',main),cur,!!m.ro||directory||role()==='parroco');
 }
 const sheetFields=sheetGroups.flatMap(([group,fields])=>fields.map(([key,label,type,options])=>
   F(key,label,type,{group,o:options,req:['nome','cognome','primoContatto'].includes(key)})));
@@ -970,6 +1008,7 @@ const durationOf=value=>Number.isInteger(value)&&value>=5&&value<=240?value:30;
 const min=(op)=>op.slice(0,5);
 
 function openIntake(id,onSaved){
+  if(!['admin','coordinatore','frontoffice'].includes(role()))return;
   const base=id?DB.get('persone',id):null;
   if(id&&!base)return;
   const old=base?fullSheet(base):null;
@@ -1027,16 +1066,18 @@ function openIntake(id,onSaved){
 function openIntakeDetails(id){
   const base=DB.get('persone',id);
   if(!base)return;
-  const p=fullSheet(base);
+  const limited=role()==='ascolto';
+  const p=limited?base:fullSheet(base);
   const ov=modal(`<h3>${esc(p.nome)} ${esc(p.cognome)}</h3><p>Codice scheda ${esc(p.codiceScheda||'—')}</p>
-    <div class="toolbar">${can('persone')||role()==='ascolto'?'<button class="btn" data-edit>Modifica</button>':''}
-    <button class="btn ghost" data-pdf>Anteprima PDF</button>
+    <div class="toolbar">${can('persone')?'<button class="btn" data-edit>Modifica</button>':''}
+    ${limited?'':'<button class="btn ghost" data-pdf>Anteprima PDF</button>'}
     ${can('agenda')?'<button class="btn ghost" data-book>Nuovo appuntamento</button>':''}</div>
     ${['admin','coordinatore','ascolto'].includes(role())?`<div class="toolbar">${fieldHTML(F('faseScheda','Percorso','select',{o:OPT.percorso}),p.percorso)}</div>`:''}
-    ${sheetSummary(p)}`,true);
+    ${limited?`<p>Recapito: ${esc(p.telefono||'—')} · Componenti nucleo: ${esc(p.nucleo||'—')}</p>`:sheetSummary(p)}`,true);
   const edit=$('[data-edit]',ov);
   if(edit)edit.onclick=()=>{ov.remove();openIntake(id)};
-  $('[data-pdf]',ov).onclick=()=>{ov.remove();showIntakePdf(p)};
+  const pdf=$('[data-pdf]',ov);
+  if(pdf)pdf.onclick=()=>{ov.remove();showIntakePdf(p)};
   const phase=$('#f_faseScheda',ov);
   if(phase)phase.onchange=async()=>{
     try{await setDoc(doc(fs,'persone',id),{percorso:phase.value},{merge:true});toast('Percorso aggiornato')}
@@ -1105,12 +1146,16 @@ async function updateAgendaRecord(id,patch,guard){
       return {error:'L’appuntamento è stato aggiornato da un altro operatore.'};
     const duration=durationOf(settings.data()?.minuti);
     const next={...current,...patch,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
+    if(next.followup&&(next.persona!==current.persona||next.operatore!==current.operatore))
+      return {error:'Persona e operatore restano collegati al colloquio di origine.'};
+    if(next.distribuzione&&(next.data!==current.data||next.persona!==current.persona))
+      return {error:'Data e persona seguono la distribuzione collegata.'};
     const moved=['persona','operatore','data','ora'].some(k=>next[k]!==current[k]);
     const inactive=a=>['Annullato','Mancata presentazione'].includes(a.stato);
     if((moved||inactive(current))&&!inactive(next)&&next.ora){
       const onDay=await getDocsFromServer(query(collection(fs,'appuntamenti'),where('data','==',next.data)));
       if(rowsFrom(onDay).some(a=>a.id!==id&&!inactive(a)&&a.ora&&
-        ((a.operatore&&a.operatore===next.operatore)||a.persona===next.persona)&&slotsOverlap(a,next,duration))){
+        ((next.volontario&&a.volontario===next.volontario)||(!next.followup&&a.operatore&&a.operatore===next.operatore)||a.persona===next.persona)&&slotsOverlap(a,next,duration))){
         return {error:'La persona o l’operatore ha già un appuntamento in quella fascia.'};
       }
     }
@@ -1203,7 +1248,7 @@ function renderAgenda(host){
   host.innerHTML=`<h2>Agenda appuntamenti</h2><div class="toolbar"><button class="btn" data-add>Nuovo appuntamento</button>
     ${fieldHTML(F('agendaFiltro','Appuntamenti della persona','ref',{ref:'persone'}),filter)}</div>
     ${front()&&!filter?'<p>Seleziona una persona per vedere i suoi appuntamenti.</p>':`<div class="tablewrap"><table><thead><tr><th>Persona</th><th>Data e ora</th><th>Operatore</th><th>Stato</th><th>Azioni</th></tr></thead><tbody>
-    ${entries.map(a=>`<tr><td>${esc(label('persone',a.persona))}</td><td>${esc(fmt(a.data))} ${esc(a.ora)}</td><td>${esc(label('utenti',a.operatore))}</td><td>${esc(a.stato)}</td>
+    ${entries.map(a=>`<tr><td>${esc(label('persone',a.persona))}</td><td>${esc(fmt(a.data))} ${esc(a.ora)}</td><td>${esc(a.volontario?label('volontari',a.volontario):label('utenti',a.operatore))}${a.categoria?` · ${esc(a.categoria)}`:''}</td><td>${esc(a.stato)}</td>
     <td class="acts">${listening?`<button class="btn small ghost" data-manage="${esc(a.id)}">Gestisci</button>`:`<button class="btn small ghost" data-edit-agenda="${esc(a.id)}">Modifica</button>
     ${appointmentPending(a)?`<button class="btn small danger" data-cancel-agenda="${esc(a.id)}">Annulla</button>`:''}`}</td></tr>`).join('')||'<tr><td colspan="5">Nessun appuntamento</td></tr>'}</tbody></table></div>`}`;
   $('[data-add]',host).onclick=()=>openScheduler({persona:filter||undefined});
@@ -1237,8 +1282,9 @@ function openListeningAppointment(id){
   if(role()!=='ascolto'||!a||a.operatore!==Auth.user.id)return;
   const ov=modal(`<h3>${esc(label('persone',a.persona))}</h3>
     <p>${esc(fmt(a.data))} · ${esc(a.ora||'Ora da definire')} · ${esc(a.stato||'')}</p>
+    ${a.categoria?`<p>${esc(a.categoria)} · ${esc(a.oggetto)}${a.volontario?` · ${esc(label('volontari',a.volontario))}`:''}</p>`:''}
     <div class="toolbar"><button class="btn ghost" data-intake>Scheda compilata</button>
-    ${['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
+    ${!a.followup&&['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
     ${appointmentPending(a)?'<button class="btn" data-outcome="Effettuato">Segna effettuato</button><button class="btn ghost" data-outcome="Mancata presentazione">Mancata presentazione</button>':''}</div>`,true);
   $('[data-intake]',ov).onclick=()=>{ov.remove();openIntakeDetails(a.persona)};
   const interview=$('[data-interview]',ov);
@@ -1394,7 +1440,8 @@ function openAvailabilityForm(old,type){
 function openReminder(appointment,onClose,closeLabel='Vai al PDF'){
   const person=DB.get('persone',appointment.persona)||{};
   const profile=DB.get('schedeAssistiti',appointment.persona)||{};
-  const operator=DB.get('utenti',appointment.operatore)||{};
+  const assigned=appointment.volontario?DB.get('volontari',appointment.volontario):null;
+  const operator=assigned||DB.get('utenti',appointment.operatore)||{};
   const fullName=u=>[u.nome,u.cognome].filter(Boolean).join(' ');
   const values={nome:person.nome,cognome:person.cognome,data:fmt(appointment.data),ora:appointment.ora,
     operatore:fullName(operator)||operator.username,durata:appointment.durata};
@@ -1402,10 +1449,11 @@ function openReminder(appointment,onClose,closeLabel='Vai al PDF'){
   const channels={whatsapp:'WhatsApp',sms:'SMS',email:'Email'};
   const contacts={
     persona:{phone:person.telefono||'',email:profile.emailPromemoria||person.email||''},
-    operatore:{phone:operator.telefono||'',email:operator.email||operator.username||''},
+    operatore:{phone:operator.telefono||DB.get('utenti',operator.utente)?.telefono||'',email:operator.email||DB.get('utenti',operator.utente)?.email||operator.username||''},
   };
   if(!reminderLink('email',contacts.operatore.email,'prova'))contacts.operatore.email='';
   const drafts=Object.fromEntries(Object.keys(contacts).map(key=>[key,fillReminder(config[key]||templates[key],values)]));
+  if(appointment.categoria)for(const key of Object.keys(drafts))drafts[key]+=' Tipo: '+appointment.categoria+'.';
   const recipientNames={persona:fullName(person)||'Persona assistita',operatore:fullName(operator)||'Operatore assegnato'};
   let step='persona';
   const ov=modal(`<h3>Promemoria appuntamento</h3><p>${esc(values.data)} alle ${esc(values.ora)} · ${esc(recipientNames.operatore)}</p>
@@ -1646,7 +1694,7 @@ function openCalendarAppointment(day,id){
   const detailed=!appointment.anonymous&&canSeeCalendarDetails();
   const ov=modal(`<h3>${esc(appointmentName(appointment))}</h3>
     <p>${esc(fmt(appointment.data))} · ${esc(appointment.ora||'Ora da definire')}${detailed&&appointment.durata?` · ${esc(appointment.durata)} min`:''}</p>
-    ${detailed?`<p>Operatore: ${esc(label('utenti',appointment.operatore)||'—')} · ${esc(appointment.stato||'')}</p>`:appointmentCancelled(appointment)?'<p>Annullato</p>':''}
+    ${detailed?`<p>${esc(appointment.volontario?label('volontari',appointment.volontario):label('utenti',appointment.operatore)||'—')} · ${esc(appointment.stato||'')}</p>${appointment.categoria?`<p>${esc(appointment.categoria)} · ${esc(appointment.oggetto)}</p>`:''}`:appointmentCancelled(appointment)?'<p>Annullato</p>':''}
     <div class="toolbar"><button class="btn ghost" data-return>Torna al giorno</button>
     ${detailed?`<button class="btn ghost" data-edit>Modifica</button>${!appointmentCancelled(appointment)?'<button class="btn" data-remind>Invia promemoria</button><button class="btn danger" data-cancel>Elimina appuntamento</button>':''}`:''}</div>`);
   $('[data-return]',ov).onclick=()=>{ov.remove();openCalendarDay(day)};
@@ -1738,8 +1786,140 @@ function openAssignedTasks(kind){
     </div>`,true);
   $$('[data-task-row]',ov).forEach(button=>button.onclick=()=>{
     ov.remove();
-    openRecord(followup?'colloqui':'richieste',button.dataset.taskRow,null,()=>openAssignedTasks(kind));
+    if(!followup)return openRecord('richieste',button.dataset.taskRow,null,()=>openAssignedTasks(kind));
+    const record=items.find(r=>r.id===button.dataset.taskRow);
+    const detail=modal(`<h3>${esc(label('persone',record.persona))}</h3>
+      <p>${esc(fmt(record.dataFollowUp))} · ${esc(record.prossimo||'Da gestire')}</p>
+      <div class="toolbar"><button class="btn" data-book-followup>Fissa appuntamento</button>
+      <button class="btn ghost" data-edit-followup>Apri colloquio</button></div>`);
+    $('[data-book-followup]',detail).onclick=()=>{detail.remove();openFollowUpBooking(record)};
+    $('[data-edit-followup]',detail).onclick=()=>{detail.remove();openRecord('colloqui',record.id,null,()=>openAssignedTasks(kind))};
   });
+}
+
+const volunteerDuties=['Front Office','Magazzino','Specializzazione','Altro'];
+const followUpKinds=['Bene ordinario','Servizio','Consulenza'];
+const activeVolunteer=v=>v.stato==='Attivo';
+const volunteerFits=(v,duty,skill)=>activeVolunteer(v)&&(!duty||v.mansione===duty)&&
+  (!skill||String(v.specializzazione||v.competenze||'').toLocaleLowerCase('it').includes(skill.toLocaleLowerCase('it').trim()));
+
+async function openFollowUpBooking(record){
+  if(!['admin','coordinatore','ascolto'].includes(role())||!record||record.followUpFatto)return;
+  if(role()==='ascolto'&&record.operatore!==Auth.user.id)return;
+  const person=DB.get('persone',record.persona);
+  if(!person){toast('Scheda della persona non disponibile');return}
+  let distributions=[];
+  try{
+    if(role()==='ascolto')await setDoc(doc(fs,'accessiFollowup',Auth.user.id,'persone',record.persona),{colloquio:record.id});
+    const result=await getDocsFromServer(query(collection(fs,'distribuzioni'),where('persona','==',record.persona),where('tipo','==','Ordinaria'),where('esito','==','Pianificata')));
+    distributions=rowsFrom(result).filter(d=>d.data>=romeNow().slice(0,10));
+  }catch(error){werr(error)}
+  const fields=[
+    F('categoria','Tipo di appuntamento','select',{o:followUpKinds,req:1}),
+    F('distribuzione','Distribuzione programmata','select',{o:[]}),
+    F('mansione','Filtra per mansione','select',{o:volunteerDuties}),
+    F('specializzazione','Cerca specializzazione'),
+    F('volontario','Volontario da assegnare','ref',{ref:'volontari'}),
+    F('oggetto','Bene, servizio o consulenza','text',{req:1}),
+    F('data','Data','date',{req:1}),F('ora','Ora','time',{req:1}),
+  ];
+  openForm({title:'Appuntamento di follow-up · '+label('persone',record.persona),fields,wide:true,
+    values:{categoria:'Bene ordinario',data:record.dataFollowUp||romeNow().slice(0,10)},
+    hook(form){
+      const el=key=>$('#f_'+key,form);
+      const distribution=el('distribuzione');
+      distribution.innerHTML='<option value="">Inserisci manualmente</option>'+distributions.map(d=>
+        `<option value="${esc(d.id)}">Pacco alimentare · ${esc(fmt(d.data))}</option>`).join('');
+      function updateVolunteers(){
+        const select=el('volontario'),previous=select.value;
+        const eligible=DB.all('volontari').filter(v=>volunteerFits(v,el('mansione').value,el('specializzazione').value));
+        select.innerHTML='<option value="">'+(eligible.length?'Seleziona':'Nessun volontario corrispondente')+'</option>'+
+          eligible.map(v=>`<option value="${esc(v.id)}">${esc(label('volontari',v.id))} · ${esc(v.mansione||'Mansione da definire')}${v.specializzazione?' · '+esc(v.specializzazione):''}</option>`).join('');
+        select.value=eligible.some(v=>v.id===previous)?previous:'';
+      }
+      function changeCategory(){
+        const service=el('categoria').value!=='Bene ordinario';
+        for(const key of ['mansione','specializzazione','volontario'])el(key).parentElement.hidden=!service;
+        el('volontario').required=service;
+        distribution.parentElement.hidden=service;
+        if(!service){el('mansione').value='';el('specializzazione').value='';el('volontario').value=''}
+        else if(distribution.value){distribution.value='';if(el('oggetto').value==='Distribuzione pacco alimentare')el('oggetto').value=''}
+        el('data').readOnly=!!distribution.value;
+        updateVolunteers();
+      }
+      distribution.onchange=()=>{
+        const selected=distributions.find(d=>d.id===distribution.value);
+        if(selected){el('data').value=selected.data;el('oggetto').value='Distribuzione pacco alimentare'}
+        el('data').readOnly=!!selected;
+      };
+      el('categoria').onchange=changeCategory;
+      el('mansione').onchange=updateVolunteers;
+      el('specializzazione').oninput=updateVolunteers;
+      changeCategory();
+    },
+    onSave:async patch=>{
+      const service=patch.categoria!=='Bene ordinario';
+      const volunteer=service?DB.get('volontari',patch.volontario):null;
+      if(service&&(!volunteer||!volunteerFits(volunteer,patch.mansione,patch.specializzazione)))return 'Scegli un volontario attivo adatto.';
+      const distribution=service?'':patch.distribuzione;
+      if(patch.data+'T'+patch.ora<=romeNow())return 'Scegli un orario futuro.';
+      const ref=doc(collection(fs,'appuntamenti'));
+      const linked=doc(fs,'colloqui',record.id);
+      const result=await runTransaction(fs,async tx=>{
+        const lock=await tx.get(agendaLock());
+        const settings=await tx.get(durationRef());
+        const interview=await tx.get(linked);
+        if(!interview.exists()||interview.data().followUpFatto||interview.data().persona!==record.persona||
+          (role()==='ascolto'&&interview.data().operatore!==Auth.user.id))return {error:'Il follow-up è già stato aggiornato.'};
+        if(distribution){
+          const selected=(await tx.get(doc(fs,'distribuzioni',distribution))).data();
+          if(!selected||selected.persona!==record.persona||selected.tipo!=='Ordinaria'||selected.esito!=='Pianificata'||selected.data!==patch.data)
+            return {error:'La distribuzione selezionata non è più disponibile.'};
+        }
+        if(service){
+          const assigned=(await tx.get(doc(fs,'volontari',volunteer.id))).data();
+          if(!assigned||!volunteerFits(assigned,patch.mansione,patch.specializzazione))return {error:'Il volontario selezionato non è più disponibile nella lista.'};
+        }
+        const duration=durationOf(settings.data()?.minuti);
+        const appointment={id:ref.id,persona:record.persona,operatore:interview.data().operatore||Auth.user.id,
+          tipo:'Ordinario',stato:'Programmato',categoria:patch.categoria,oggetto:patch.oggetto,data:patch.data,ora:patch.ora,
+          durata:duration,volontario:volunteer?.id||'',distribuzione:distribution,followup:record.id,
+          creatoIl:new Date().toISOString(),creatoDa:Auth.user.username};
+        const day=rowsFrom(await getDocsFromServer(query(collection(fs,'appuntamenti'),where('data','==',patch.data))));
+        if(day.some(a=>a.ora&&!['Annullato','Mancata presentazione'].includes(a.stato)&&
+          (a.persona===appointment.persona||(appointment.volontario&&a.volontario===appointment.volontario))&&slotsOverlap(a,appointment,duration)))
+          return {error:'La persona o il volontario ha già un appuntamento in quella fascia.'};
+        tx.set(ref,appointment);
+        tx.update(linked,{followUpFatto:true,appuntamentoFollowup:ref.id,modificatoIl:appointment.creatoIl,modificatoDa:Auth.user.username});
+        tx.set(calendarPublicRef(ref.id),calendarPublicEntry(appointment));
+        tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
+        return {appointment};
+      });
+      if(result.error)return result.error;
+      if(!DB.get('appuntamenti',ref.id))DB.all('appuntamenti').push(result.appointment);
+      record.followUpFatto=true;
+      Audit.log('crea','appuntamenti',ref.id);
+      refresh();toast('Appuntamento di follow-up salvato');
+      openReminder(result.appointment);
+    }});
+}
+
+function supervisionTotals(){
+  const ym=romeNow().slice(0,7);
+  const monthly=c=>DB.all(c).filter(r=>r.data?.startsWith(ym));
+  const appointments=monthly('appuntamenti');
+  return {mese:ym,aggiornato:new Date().toISOString(),
+    programma:appointments.filter(a=>a.stato!=='Annullato').length,
+    effettuati:appointments.filter(a=>a.stato==='Effettuato').length,
+    inAttesa:DB.all('colloqui').filter(c=>c.dataFollowUp&&!c.followUpFatto).length,
+    consegne:monthly('distribuzioni').filter(d=>d.esito==='Consegnata').length,
+    volontari:DB.all('volontari').filter(activeVolunteer).length};
+}
+function renderSupervision(host,heading){
+  const report=DB.get('reportSupervisione','corrente');
+  const metrics=[['Appuntamenti del mese','programma'],['Appuntamenti effettuati','effettuati'],['Follow-up in sospeso','inAttesa'],['Consegne del mese','consegne'],['Volontari attivi','volontari']];
+  host.innerHTML=`<h2>${heading}</h2>${report?`<p>Periodo ${esc(report.mese)} · Aggiornato ${esc(new Date(report.aggiornato).toLocaleString('it-IT'))}</p>
+    <div class="kpis">${metrics.map(([label,key])=>`<div class="kpi"><div class="l">${label}</div><div class="v">${esc(report[key])}</div></div>`).join('')}</div>`:'<p>Il riepilogo sarà visibile dopo la pubblicazione da parte di admin o coordinatore.</p>'}`;
 }
 
 window.logoFail=logoFail;
