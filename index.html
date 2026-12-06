@@ -558,8 +558,11 @@ function openRecord(coll,id,prefill,after){
   if(owner&&old&&old[owner]!==Auth.user.id)return;
   const fields=visibleFields(sc).filter(f=>f.k!==owner);
   const editingAppointment=coll==='appuntamenti'&&old;
+  const followUp=editingAppointment?appointmentFollowUp(old):null;
+  const editableContact=followUp&&(isStaffAdmin()||(role()==='ascolto'&&followUp.operatore===Auth.user.id));
+  if(editableContact)fields.push(F('dataFollowUp','Data prossimo contatto (facoltativa)','date'));
   const schedule=coll==='colloqui'&&(!old||followUpState(old)==='Da gestire');
-  openForm({title:(old?'Modifica ':'Nuovo/a ')+sc.sing,fields,values:Object.assign({},old||{},prefill||{}),wide:fields.length>6,schedule,
+  openForm({title:(old?'Modifica ':'Nuovo/a ')+sc.sing,fields,values:{...old,...prefill,...(editableContact?{dataFollowUp:followUp.dataFollowUp||''}:{})},wide:fields.length>6,schedule,
     hook:editingAppointment?form=>{
       const op=$('#f_operatore',form);
       const choices=DB.all('utenti').filter(u=>(u.attivo&&u.ruolo==='ascolto')||u.id===old.operatore);
@@ -1175,6 +1178,7 @@ async function scheduleInput(tx){
     duration:durationOf(settings.data()?.minuti)};
 }
 async function updateAgendaRecord(id,patch,guard){
+  const {dataFollowUp,...appointmentPatch}=patch;
   const record=await runTransaction(fs,async tx=>{
     const ref=doc(fs,'appuntamenti',id);
     const lock=await tx.get(agendaLock());
@@ -1185,11 +1189,19 @@ async function updateAgendaRecord(id,patch,guard){
     if(guard&&(current.operatore!==guard.operatore||(guard.pending&&!appointmentPending(current))))
       return {error:'L’appuntamento è stato aggiornato da un altro operatore.'};
     const duration=durationOf(settings.data()?.minuti);
-    const next={...current,...patch,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
+    const next={...current,...appointmentPatch,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
     if(next.followup&&(next.persona!==current.persona||next.operatore!==current.operatore))
       return {error:'Persona e operatore restano collegati al colloquio di origine.'};
     if(next.distribuzione&&(next.data!==current.data||next.persona!==current.persona))
       return {error:'Data e persona seguono la distribuzione collegata.'};
+    let contactRef;
+    if(dataFollowUp!==undefined){
+      if(!current.followup)return {error:'Il colloquio collegato non è disponibile.'};
+      contactRef=doc(fs,'colloqui',current.followup);
+      const followUp=(await tx.get(contactRef)).data();
+      if(!followUp||followUp.appuntamentoFollowup!==id)return {error:'Il follow-up è stato aggiornato. Riapri l’appuntamento.'};
+      if(contactDateBeforeMeeting(dataFollowUp,next.data))return {error:'La data del prossimo contatto deve coincidere o essere successiva all’incontro.'};
+    }
     const moved=['persona','operatore','data','ora'].some(k=>next[k]!==current[k]);
     const inactive=a=>['Annullato','Mancata presentazione'].includes(a.stato);
     if((moved||inactive(current))&&!inactive(next)&&next.ora){
@@ -1199,11 +1211,13 @@ async function updateAgendaRecord(id,patch,guard){
         return {error:'La persona o l’operatore ha già un appuntamento in quella fascia.'};
       }
     }
+    if(contactRef)tx.update(contactRef,{dataFollowUp});
     tx.set(ref,next);
     tx.set(calendarPublicRef(id),calendarPublicEntry(next));
     tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
-    return {record:{...next,id}};
+    return {record:{...next,id},contactId:contactRef?current.followup:null};
   });
+  if(record.contactId)Object.assign(DB.get('colloqui',record.contactId)||{},{dataFollowUp});
   if(record.record){Object.assign(DB.get('appuntamenti',id)||{},record.record);Audit.log('modifica','appuntamenti',id)}
   return record;
 }
@@ -1324,6 +1338,7 @@ function openListeningAppointment(id){
   const canVerify=a.stato==='Effettuato'&&bookedFollowUp?.appuntamentoFollowup===a.id&&followUpState(bookedFollowUp)==='Appuntamento fissato';
   const ov=modal(`<h3>${esc(label('persone',a.persona))}</h3>
     <p>${esc(fmt(a.data))} · ${esc(a.ora||'Ora da definire')} · ${esc(a.stato||'')}</p>
+    ${appointmentContactDate(a)}
     ${a.categoria?`<p>${esc(a.categoria)} · ${esc(a.oggetto)}${a.volontario?` · ${esc(label('volontari',a.volontario))}`:''}</p>`:''}
     <div class="toolbar">${a.stato!=='Annullato'?'<button class="btn ghost" data-intake>Scheda compilata</button>':''}
     ${!a.followup&&['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
@@ -1740,6 +1755,7 @@ function openCalendarAppointment(day,id){
   const detailed=!appointment.anonymous&&canSeeCalendarDetails();
   const ov=modal(`<h3>${esc(appointmentName(appointment))}</h3>
     <p>${esc(fmt(appointment.data))} · ${esc(appointment.ora||'Ora da definire')}${detailed&&appointment.durata?` · ${esc(appointment.durata)} min`:''}</p>
+    ${detailed?appointmentContactDate(appointment):''}
     ${detailed?`<p>${esc(appointment.volontario?label('volontari',appointment.volontario):label('utenti',appointment.operatore)||'—')} · ${esc(appointment.stato||'')}</p>${appointment.categoria?`<p>${esc(appointment.categoria)} · ${esc(appointment.oggetto)}</p>`:''}`:appointmentCancelled(appointment)?'<p>Annullato</p>':''}
     <div class="toolbar"><button class="btn ghost" data-return>Torna al giorno</button>
     ${detailed?`${role()==='ascolto'&&!appointmentCancelled(appointment)?'<button class="btn ghost" data-intake-cal>Scheda compilata</button>':''}<button class="btn ghost" data-edit>Modifica</button>${!appointmentCancelled(appointment)?'<button class="btn" data-remind>Invia promemoria</button><button class="btn danger" data-cancel>Elimina appuntamento</button>':''}`:''}</div>`);
@@ -1840,6 +1856,15 @@ function openAssignedTasks(kind){
   });
 }
 
+function appointmentFollowUp(appointment){
+  const interview=appointment.followup?DB.get('colloqui',appointment.followup):null;
+  return interview?.appuntamentoFollowup===appointment.id?interview:null;
+}
+const contactDateBeforeMeeting=(contact,meeting)=>Boolean(contact&&contact<meeting);
+function appointmentContactDate(appointment){
+  const date=appointmentFollowUp(appointment)?.dataFollowUp;
+  return date?`<p>Prossimo contatto: ${esc(fmt(date))}</p>`:'';
+}
 const followUpEnded=a=>['Annullato','Mancata presentazione'].includes(a?.stato);
 function followUpState(record){
   if(record.appuntamentoFollowup){
@@ -1919,10 +1944,11 @@ async function openFollowUpBooking(record){
     F('specializzazione','Cerca specializzazione'),
     F('volontario','Volontario da assegnare','ref',{ref:'volontari'}),
     F('oggetto','Bene, servizio o consulenza','text',{req:1}),
-    F('data','Data','date',{req:1}),F('ora','Ora','time',{req:1}),
+    F('data','Data dell’incontro','date',{req:1}),F('ora','Ora dell’incontro','time',{req:1}),
+    F('dataFollowUp','Data prossimo contatto (facoltativa)','date'),
   ];
   openForm({title:'Fissa appuntamento · '+label('persone',record.persona),fields,wide:true,
-    values:{categoria:'Bene ordinario',data:record.dataFollowUp||romeNow().slice(0,10)},
+    values:{categoria:'Bene ordinario',data:romeNow().slice(0,10),dataFollowUp:record.dataFollowUp||''},
     hook(form){
       const el=key=>$('#f_'+key,form);
       const distribution=el('distribuzione');
@@ -1961,6 +1987,7 @@ async function openFollowUpBooking(record){
       if(service&&(!volunteer||!volunteerFits(volunteer,patch.mansione,patch.specializzazione)))return 'Scegli un volontario attivo adatto.';
       const distribution=service?'':patch.distribuzione;
       if(patch.data+'T'+patch.ora<=romeNow())return 'Scegli un orario futuro.';
+      if(contactDateBeforeMeeting(patch.dataFollowUp,patch.data))return 'La data del prossimo contatto deve coincidere o essere successiva all’incontro.';
       const ref=doc(collection(fs,'appuntamenti'));
       const linked=doc(fs,'colloqui',record.id);
       const result=await runTransaction(fs,async tx=>{
@@ -1993,14 +2020,14 @@ async function openFollowUpBooking(record){
           (a.persona===appointment.persona||(appointment.volontario&&a.volontario===appointment.volontario))&&slotsOverlap(a,appointment,duration)))
           return {error:'La persona o il volontario ha già un appuntamento in quella fascia.'};
         tx.set(ref,appointment);
-        tx.update(linked,{followUpFatto:false,appuntamentoFollowup:ref.id,modificatoIl:appointment.creatoIl,modificatoDa:Auth.user.username});
+        tx.update(linked,{followUpFatto:false,appuntamentoFollowup:ref.id,dataFollowUp:patch.dataFollowUp,modificatoIl:appointment.creatoIl,modificatoDa:Auth.user.username});
         tx.set(calendarPublicRef(ref.id),calendarPublicEntry(appointment));
         tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
         return {appointment};
       });
       if(result.error)return result.error;
       if(!DB.get('appuntamenti',ref.id))DB.all('appuntamenti').push(result.appointment);
-      Object.assign(record,{followUpFatto:false,appuntamentoFollowup:ref.id});
+      Object.assign(record,{followUpFatto:false,appuntamentoFollowup:ref.id,dataFollowUp:patch.dataFollowUp});
       Audit.log('crea','appuntamenti',ref.id);
       refresh();toast('Appuntamento di follow-up salvato');
       openReminder(result.appointment);
