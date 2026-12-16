@@ -257,15 +257,13 @@ const DB={
         resolve();softRefresh();
       },error=>{console.warn('configCaritas',error.code);resolve()}));
     }));
-    return Promise.all([...settingsLoads,...collections.filter(c=>(c!=='richieste'||role()!=='frontoffice')&&(c!=='calendarioAppuntamenti'||can('calendario'))&&(c!=='schedeAssistiti'||can('persone'))).map(c=>new Promise(res=>{
+    return Promise.all([...settingsLoads,...collections.filter(c=>(c!=='richieste'||can('richieste'))&&(c!=='calendarioAppuntamenti'||can('calendario'))&&(c!=='schedeAssistiti'||can('persone'))).map(c=>new Promise(res=>{
     const ref=collection(fs,c);
     let source=ref;
     if(c==='disponibilitaVolontari'&&!isStaffAdmin()&&role()!=='parroco')source=can('calendarioOperatori')?
       query(ref,or(where('volontario','==',Auth.user.id),where('stato','==','Confermata'))):query(ref,where('volontario','==',Auth.user.id));
     if(c==='comunicazioni'&&!['admin','coordinatore','frontoffice','ascolto','parroco'].includes(role()))
       source=query(ref,where('autore','==',Auth.user.id));
-    if(role()==='ascolto'&&c==='richieste')
-      source=query(ref,where(c==='richieste'?'responsabile':'operatore','==',Auth.user.id));
     this.unsubs.push(onSnapshot(source,s=>{
       this.data[c]=s.docs.map(d=>Object.assign(d.data(),{id:d.id}));
       if(c==='utenti'&&Auth.user){const m=this.get('utenti',Auth.user.id);if(m&&m.attivo===false)signOut(fbAuth);else if(m)Auth.user=m}
@@ -303,7 +301,7 @@ const ROLES={
   parroco:{l:'Parroco / Supervisione',mods:ALLMODS},
   coordinatore:{l:'Coordinatore Caritas',mods:['dashboard','persone','richieste','agenda','colloqui','comunicazioni','magazzino','distribuzioni','inventario','volontari','formazione','donatori','eventi','rete','equipe','report','audit','utenti']},
   frontoffice:{l:'Front Office',mods:['dashboard','persone','agenda','comunicazioni']},
-  ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','persone','richieste','agenda','colloqui','rete','comunicazioni','volontari']},
+  ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','persone','agenda','colloqui','rete','comunicazioni','volontari']},
   magazzino:{l:'Operatore magazzino',mods:['dashboard','magazzino','distribuzioni','inventario']},
   respvol:{l:'Operatore volontario (profilo storico)',mods:['dashboard','volontari','formazione']},
   respdon:{l:'Operatore eventi/donatori',mods:['dashboard','donatori','eventi']},
@@ -317,7 +315,7 @@ const MODS=[
   {id:'calendario',l:'Calendario appuntamenti'},
   {id:'calendarioOperatori',l:'Calendario operatori'},
   {id:'disponibilita',l:'Disponibilità volontari'},
-  {id:'colloqui',l:'Centro Ascolto',secs:['colloqui']},
+  {id:'colloqui',l:'Colloqui',secs:['colloqui']},
   {id:'comunicazioni',l:'Comunicazioni',secs:['comunicazioni']},
   {id:'magazzino',l:'Magazzino',secs:['articoli','movimenti']},
   {id:'distribuzioni',l:'Distribuzioni',secs:['distribuzioni']},
@@ -1136,9 +1134,14 @@ function renderUtenti(host){
   const l=DB.all('utenti').slice().sort((a,b)=>a.username.localeCompare(b.username));
   host.innerHTML=`<h2>Utenti e accessi</h2><div class="banner">Admin e coordinatore creano gli utenti assegnando nome utente, ruolo e una <b>password iniziale</b>. Al primo accesso l'utente deve sceglierne una propria.</div>
    <div class="toolbar">${role()==='parroco'?'':'<button class="btn" id="bn">+ Nuovo utente</button>'}</div>
-   <div class="tablewrap"><table><thead><tr><th>Nome utente</th><th>Nome</th><th>Ruolo</th><th>Stato</th><th></th></tr></thead><tbody>${l.map(u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b></td><td>${esc((u.cognome+' '+u.nome).trim())}</td><td>${esc(userRoles(u).map(r=>ROLES[r]?.l||r).join(', '))}</td><td>${u.attivo?'<span class="badge ok">Attivo</span>':'<span class="badge bad">Disattivato</span>'}${u.mustChange?' <span class="badge warn">Deve cambiare password</span>':''}</td><td class="acts">${isStaffAdmin()&&(role()==='admin'||u.ruolo!=='admin')?'<button class="btn small ghost" data-e>Modifica</button><button class="btn small gold" data-r>Reimposta password</button>':''}</td></tr>`).join('')}</tbody></table></div>`;
+   <div class="tablewrap"><table><thead><tr><th>Nome utente</th><th>Nome</th><th>Ruolo</th><th>Stato</th><th></th></tr></thead><tbody>${l.map(u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b></td><td>${esc((u.cognome+' '+u.nome).trim())}</td><td>${esc(userRoles(u).map(r=>ROLES[r]?.l||r).join(', '))}</td><td>${u.attivo?'<span class="badge ok">Attivo</span>':'<span class="badge bad">Disattivato</span>'}${u.mustChange?' <span class="badge warn">Deve cambiare password</span>':''}</td><td class="acts">${isStaffAdmin()&&(role()==='admin'||u.ruolo!=='admin')?'<button class="btn small ghost" data-e>Modifica</button><button class="btn small gold" data-r>Reimposta password</button>':''}${role()==='admin'&&u.id!==Auth.user.id?'<button class="btn small danger" data-delete-guide>Elimina utente</button>':''}</td></tr>`).join('')}</tbody></table></div>`;
   const addUser=$('#bn',host);if(addUser)addUser.onclick=()=>userForm();
-  $('tbody',host).onclick=e=>{const t=e.target.closest('button');if(!t)return;const id=t.closest('tr').dataset.id;if(t.dataset.e!==undefined)userForm(id);else if(t.dataset.r!==undefined)resetPw(id)};
+  $('tbody',host).onclick=e=>{const t=e.target.closest('button');if(!t)return;const id=t.closest('tr').dataset.id;if(t.dataset.e!==undefined)userForm(id);else if(t.dataset.r!==undefined)resetPw(id);else if(t.hasAttribute('data-delete-guide'))showAccountDeletion(id)};
+}
+function showAccountDeletion(id){
+  const user=DB.get('utenti',id);
+  if(role()!=='admin'||!user||id===Auth.user.id)return;
+  UI.alert('',{title:'Elimina utente',html:`<p>Per eliminare definitivamente <b>${esc(user.username)}</b>, apri Gestione utenti sul PC con <code>Avvia-reset.bat</code>. Seleziona l’utente, clicca <b>Elimina utente</b> e segui la conferma.</p><p>Il programma rimuove l’accesso e il profilo. Le schede, gli appuntamenti e i colloqui restano registrati.</p>`});
 }
 function roleOpts(allowed){return allowed.map(k=>`<option value="${k}">${esc(ROLES[k].l)}</option>`).join('')}
 function userForm(id){
