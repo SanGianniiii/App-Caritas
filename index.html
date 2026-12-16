@@ -1027,6 +1027,26 @@ function openScheda(id){
    SEZIONI A TABELLA (CRUD GENERICO)
    ===================================================================== */
 const state={mod:'dashboard',sec:{},q:{},inv:null};
+function distributionRun(pack){
+  const suffix='_'+pack.persona;
+  return pack.id?.endsWith(suffix)?pack.id.slice(0,-suffix.length):pack.piano;
+}
+function distributionList(packs,plans){
+  const cancelled=new Map();
+  for(const plan of plans){
+    if(!plan.annullata)continue;
+    const run=plan.generazione==null?plan.id:`${plan.id}_${plan.generazione}`;
+    cancelled.set(run,{id:run,data:plan.data,esito:'Distribuzione annullata',annullamento:true,rilasciati:0});
+  }
+  for(const pack of packs){
+    if(!pack.piano||pack.esito!=='Annullata')continue;
+    const run=distributionRun(pack);
+    if(!cancelled.has(run))cancelled.set(run,{id:run,data:pack.data,esito:'Distribuzione annullata',annullamento:true,rilasciati:0});
+    cancelled.get(run).rilasciati++;
+  }
+  return [...packs.filter(pack=>!pack.piano||!cancelled.has(distributionRun(pack))||pack.scaricato||pack.esito==='Consegnata'),
+    ...cancelled.values()];
+}
 function rowsFor(coll){
   let rows=DB.all(coll);
   if(coll==='enti'&&role()==='ascolto')rows=rows.filter(activeNetwork);
@@ -1055,7 +1075,7 @@ function renderSection(host,coll,ro){
   const tb=$('tbody',host),inp=$('.search',host);
   function draw(){
     const q=(state.q[coll]||'').toLowerCase();
-    let rows=rowsFor(coll).slice();
+    let rows=coll==='distribuzioni'?distributionList(DB.all('distribuzioni'),DB.all('pianiDistribuzione')):rowsFor(coll).slice();
     const selected=$('[data-list-filter]',host);
     if(selected?.value){
       if(coll==='persone')rows=rows.filter(r=>personStatus(r)===selected.value);
@@ -1066,7 +1086,9 @@ function renderSection(host,coll,ro){
     const k=sc.sort;rows.sort((a,b)=>{const c=String(a[k]||(k==='scadenza'?'9999':'')).localeCompare(String(b[k]||(k==='scadenza'?'9999':'')),'it');return sc.asc?c:-c});
     if(q)rows=rows.filter(r=>[r.codiceScheda,...fields.map(f=>cell(f,r).replace(/<[^>]*>/g,''))].join(' ').toLowerCase().includes(q));
     if(!rows.length){tb.innerHTML=`<tr><td colspan="${fields.length+extra.length+1}" class="empty">Nessun elemento</td></tr>`;return}
-    tb.innerHTML=rows.map(r=>`<tr data-id="${r.id}">${fields.map(f=>`<td>${cell(f,r)}</td>`).join('')}${extra.map(x=>`<td>${x.h(r)}</td>`).join('')}<td class="acts">${
+    tb.innerHTML=rows.map(r=>r.annullamento
+      ?`<tr><td>${esc(fmt(r.data))}</td><td colspan="${fields.length+extra.length}"><strong>Distribuzione annullata</strong>${r.rilasciati?` · ${r.rilasciati} ${r.rilasciati===1?'pacco liberato':'pacchi liberati'}`:''}</td></tr>`
+      :`<tr data-id="${r.id}">${fields.map(f=>`<td>${cell(f,r)}</td>`).join('')}${extra.map(x=>`<td>${x.h(r)}</td>`).join('')}<td class="acts">${
       (sc.actions||[]).filter(a=>!ro||a.ro).filter(a=>!a.show||a.show(r)).map((a,i)=>`<button class="btn small gold" data-a="${sc.actions.indexOf(a)}">${esc(a.l)}</button>`).join('')}${
       (!ro&&!sc.noEdit&&!(role()==='ascolto'&&coll==='colloqui')&&!(sc.noEditIf&&sc.noEditIf(r)))?'<button class="btn small ghost" data-e>Modifica</button>':''}${
       (coll==='persone'&&canManageIntake()&&!ro?(personStatus(r)==='attivo'?'<button class="btn small ghost" data-person-status="disattivato">Disattiva</button> <button class="btn small danger" data-person-status="eliminato">Elimina</button>':'<button class="btn small" data-person-status="attivo">Riattiva</button>'):'')
@@ -1115,7 +1137,8 @@ function exportCSV(coll){
   const sc=S[coll],fields=visibleFields(sc);
   const q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
   const lines=[fields.map(f=>q(f.l)).join(';')];
-  for(const r of rowsFor(coll))lines.push(fields.map(f=>{let v=r[f.k];if(f.t==='ref')v=label(f.ref,v);else if(f.t==='multiref')v=(v||[]).map(i=>label(f.ref,i)).join(', ');else if(f.t==='items')v=(v||[]).map(i=>`${label('articoli',i.articolo)} x${i.qta}`).join(', ');else if(f.t==='check')v=v?'Sì':'';return q(v)}).join(';'));
+  const rows=coll==='distribuzioni'?distributionList(DB.all('distribuzioni'),DB.all('pianiDistribuzione')):rowsFor(coll);
+  for(const r of rows)lines.push(fields.map(f=>{let v=r[f.k];if(f.t==='ref')v=label(f.ref,v);else if(f.t==='multiref')v=(v||[]).map(i=>label(f.ref,i)).join(', ');else if(f.t==='items')v=(v||[]).map(i=>`${label('articoli',i.articolo)} x${i.qta}`).join(', ');else if(f.t==='check')v=v?'Sì':'';return q(v)}).join(';'));
   download(`caritas_${coll}_${today()}.csv`,'\ufeff'+lines.join('\n'),'text/csv;charset=utf-8');
   Audit.log('esporta',coll,'','CSV');
 }
