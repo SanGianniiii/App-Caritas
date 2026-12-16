@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#8f1a1e">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon-192.png">
+<link rel="icon" href="icon-192.webp">
 <link rel="apple-touch-icon" href="apple-touch-icon.webp">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Caritas">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<script defer src="./vendor/codice-fiscale.js"></script>
 <title>App Caritas – San Giovanni Apostolo</title>
 <!--
   APP CARITAS – prototipo funzionante in un solo file.
@@ -165,7 +166,12 @@ button.kpi span,button.kpi strong{display:block}
   .calendar-event,.calendar-feast{font-size:.64rem;padding:.12rem}
 }
 </style>
-</head>
+<style>
+.interview-layout{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+.interview-history{max-height:62vh;overflow:auto;align-self:start}
+[hidden]{display:none!important}
+@media(max-width:720px){.interview-layout{grid-template-columns:1fr}.interview-history{max-height: none}}
+</style></head>
 <body>
 <noscript>Per usare l'app Caritas è necessario attivare JavaScript.</noscript>
 <div id="app"></div>
@@ -174,11 +180,12 @@ button.kpi span,button.kpi strong{display:block}
 <script type="module">
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail,deleteUser} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
+import {allocateDelivery,planPackages,packageNames} from "./magazzino.mjs";
 import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,or,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {firstSlot,romeNow,slotsOverlap} from "./agenda.mjs";
 import {monthDays,shiftMonth,liturgy} from "./calendario.mjs";
 import {templates,fillReminder,reminderLink} from "./promemoria.mjs";
-import {sheetGroups,sheetPdf} from "./scheda.mjs";
+import {addPdfLogo,sheetGroups,sheetPdf} from "./scheda.mjs";
 const firebaseConfig={apiKey:"AIzaSyBrplLi9zyOBDRo1WmE1tLlfXQeCZcn3vg",authDomain:"caritas-app-c3085.firebaseapp.com",projectId:"caritas-app-c3085",storageBucket:"caritas-app-c3085.firebasestorage.app",messagingSenderId:"75509924852",appId:"1:75509924852:web:a27e6eacaf50777271efa1"};
 const fbApp=initializeApp(firebaseConfig),fbAuth=getAuth(fbApp);
 const fs=initializeFirestore(fbApp,{localCache:memoryLocalCache()});
@@ -224,7 +231,7 @@ function download(name,content,type){const b=new Blob([content],{type:type||'tex
    Oggi: localStorage del browser. Per passare a Firebase/altro database
    basta riscrivere load(), save() e i metodi sotto mantenendo le stesse firme.
    ===================================================================== */
-const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione'];
+const COLLS=['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','utenti','configCaritas','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione','recapitiAssistiti','pianiDistribuzione','donazioniMagazzino'];
 const clean=o=>JSON.parse(JSON.stringify(o));
 const werr=e=>{console.error(e);toast('Salvataggio non riuscito (permessi o connessione)')};
 let rtm;function softRefresh(){clearTimeout(rtm);rtm=setTimeout(()=>{const a=document.activeElement;if(!Auth.user||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))return;refresh()},250)}
@@ -237,21 +244,35 @@ const DB={
   update(c,id,p){const o=this.get(c,id);if(!o)return null;Object.assign(o,p,{modificatoIl:new Date().toISOString(),modificatoDa:Auth.user?Auth.user.username:'sistema'});this.put(c,o);Audit.log('modifica',c,id);return o},
   remove(c,id){const a=this.all(c),i=a.findIndex(x=>x.id===id);if(i>=0){a.splice(i,1);deleteDoc(doc(fs,c,id)).catch(werr);Audit.log('elimina',c,id)}},
   save(){},
-  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
-  start(){const first=new Set();return Promise.all(COLLS.filter(c=>(c!=='calendarioAppuntamenti'||can('calendario'))&&(c!=='schedeAssistiti'||(can('persone')&&role()!=='ascolto'))).map(c=>new Promise(res=>{
+  importAll(d){for(const c of COLLS){if(['utenti','audit','configCaritas','disponibilitaAscolto','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione','recapitiAssistiti','pianiDistribuzione','donazioniMagazzino'].includes(c))continue;(d[c]||[]).forEach(o=>this.put(c,o))}},
+  start(){
+    const first=new Set();
+    const collections=COLLS.filter(c=>c!=='configCaritas'||['admin','coordinatore','frontoffice','ascolto','parroco'].includes(role()));
+    const publicSettings=collections.includes('configCaritas')?[]:['modelliComunicazioni',...(role()==='magazzino'?['magazzino']:[])];
+    const settingsLoads=publicSettings.map(key=>new Promise(resolve=>{
+      this.unsubs.push(onSnapshot(doc(fs,'configCaritas',key),snap=>{
+        this.data.configCaritas=this.all('configCaritas').filter(item=>item.id!==key);
+        if(snap.exists())this.data.configCaritas.push({...snap.data(),id:key});
+        resolve();softRefresh();
+      },error=>{console.warn('configCaritas',error.code);resolve()}));
+    }));
+    return Promise.all([...settingsLoads,...collections.filter(c=>(c!=='calendarioAppuntamenti'||can('calendario'))&&(c!=='schedeAssistiti'||can('persone'))).map(c=>new Promise(res=>{
     const ref=collection(fs,c);
     let source=ref;
-    if(c==='disponibilitaVolontari'&&!isStaffAdmin())source=can('calendarioOperatori')?
+    if(c==='disponibilitaVolontari'&&!isStaffAdmin()&&role()!=='parroco')source=can('calendarioOperatori')?
       query(ref,or(where('volontario','==',Auth.user.id),where('stato','==','Confermata'))):query(ref,where('volontario','==',Auth.user.id));
-    if(role()==='ascolto'&&(c==='richieste'||c==='colloqui'))
+    if(c==='comunicazioni'&&!['admin','coordinatore','frontoffice','ascolto','parroco'].includes(role()))
+      source=query(ref,where('autore','==',Auth.user.id));
+    if(role()==='ascolto'&&c==='richieste')
       source=query(ref,where(c==='richieste'?'responsabile':'operatore','==',Auth.user.id));
     this.unsubs.push(onSnapshot(source,s=>{
       this.data[c]=s.docs.map(d=>Object.assign(d.data(),{id:d.id}));
       if(c==='utenti'&&Auth.user){const m=this.get('utenti',Auth.user.id);if(m&&m.attivo===false)signOut(fbAuth);else if(m)Auth.user=m}
       if(!first.has(c)){first.add(c);res();return}
       if(!s.metadata.hasPendingWrites)softRefresh();
-    },e=>{console.warn(c,e.code);this.data[c]=this.data[c]||[];res()}))})))},
-  stop(){this.unsubs.forEach(u=>u());this.unsubs=[];this.data={}}
+    },e=>{console.warn(c,e.code);this.data[c]=this.data[c]||[];res()}))}))]);
+  },
+  stop(){clearTimeout(rtm);this.unsubs.forEach(u=>u());this.unsubs=[];this.data={}}
 };
 const Audit={log(azione,coll,rec,dett){if(Auth.user?.ruolo==='parroco')return;DB.put('audit',{id:uid(),ts:new Date().toISOString(),utente:Auth.user?Auth.user.username:'-',azione,coll:coll||'',rec:rec||'',dett:dett||''})}};
 
@@ -262,11 +283,12 @@ const Auth={user:null,msg:'',
   logout(){Audit.log('logout','utenti',this.user&&this.user.id);return signOut(fbAuth)}
 };
 onAuthStateChanged(fbAuth,async u=>{
-  if(!u){Auth.user=null;DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.calendarMonth='';state.operatorCalendarMonth='';state.availabilityType='';state.availabilityStatus='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
+  if(!u){Auth.user=null;activeRole='';DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.calendarMonth='';state.operatorCalendarMonth='';state.availabilityType='';state.availabilityStatus='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
   try{
     const s=await getDoc(doc(fs,'utenti',u.uid));
     if(!s.exists()||s.data().attivo===false){Auth.msg="Account non abilitato. Contatta l'amministratore.";await signOut(fbAuth);return}
     Auth.user=Object.assign(s.data(),{id:u.uid});
+    activeRole=userRoles(Auth.user).includes(sessionStorage.getItem('caritas-role:'+u.uid))?sessionStorage.getItem('caritas-role:'+u.uid):Auth.user.ruolo;
     await DB.start();boot();
   }catch(e){Auth.msg=e.code==='permission-denied'?'Permessi negati: controlla le regole di Firestore e il documento utenti/<UID>.':'Errore di connessione ('+(e.code||e.message)+')';await signOut(fbAuth)}
 });
@@ -277,14 +299,14 @@ onAuthStateChanged(fbAuth,async u=>{
 const ALLMODS=['dashboard','persone','richieste','agenda','colloqui','comunicazioni','magazzino','distribuzioni','inventario','volontari','formazione','donatori','eventi','rete','equipe','report','audit','utenti','impostazioni'];
 const ROLES={
   admin:{l:'Amministratore',mods:ALLMODS},
-  parroco:{l:'Parroco / Supervisione',mods:['dashboard','equipe','report','audit']},
+  parroco:{l:'Parroco / Supervisione',mods:ALLMODS},
   coordinatore:{l:'Coordinatore Caritas',mods:['dashboard','persone','richieste','agenda','colloqui','comunicazioni','magazzino','distribuzioni','inventario','volontari','formazione','donatori','eventi','rete','equipe','report','audit','utenti']},
-  frontoffice:{l:'Front Office',mods:['dashboard','persone','agenda','volontari']},
-  ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','richieste','agenda','colloqui','rete','comunicazioni','volontari']},
-  magazzino:{l:'Responsabile magazzino',mods:['dashboard','magazzino','distribuzioni','inventario']},
-  respvol:{l:'Responsabile volontari',mods:['dashboard','volontari','formazione']},
-  respdon:{l:'Responsabile donatori/eventi',mods:['dashboard','donatori','eventi']},
-  volontario:{l:'Volontario',mods:['dashboard','miei_turni']}
+  frontoffice:{l:'Front Office',mods:['dashboard','persone','agenda','comunicazioni']},
+  ascolto:{l:'Operatore Centro Ascolto',mods:['dashboard','persone','richieste','agenda','colloqui','rete','comunicazioni','volontari']},
+  magazzino:{l:'Operatore magazzino',mods:['dashboard','magazzino','distribuzioni','inventario']},
+  respvol:{l:'Operatore volontario (profilo storico)',mods:['dashboard','volontari','formazione']},
+  respdon:{l:'Operatore eventi/donatori',mods:['dashboard','donatori','eventi']},
+  volontario:{l:'Operatore volontario',mods:['dashboard','miei_turni']}
 };
 const MODS=[
   {id:'dashboard',l:'Cruscotto'},
@@ -311,8 +333,16 @@ const MODS=[
   {id:'audit',l:'Registro attività'},
   {id:'impostazioni',l:'Impostazioni e backup'}
 ];
-const role=()=>Auth.user?Auth.user.ruolo:'';
-const can=m=>Auth.user&&ROLES[role()]&&(((m==='calendario'&&!['volontario','magazzino'].includes(role()))||(m==='disponibilita'&&role()!=='parroco'))||(m==='calendarioOperatori'&&operatorCalendarRoles.includes(role()))||ROLES[role()].mods.includes(m));
+const userRoles=u=>Array.isArray(u?.ruoli)&&u.ruoli.includes(u.ruolo)?u.ruoli:[u?.ruolo].filter(Boolean);
+let activeRole='';
+const role=()=>userRoles(Auth.user).includes(activeRole)?activeRole:Auth.user?.ruolo||'';
+function can(m){
+  if(!Auth.user||!ROLES[role()])return false;
+  if(['comunicazioni','disponibilita'].includes(m))return true;
+  if(m==='calendario')return !['volontario','magazzino'].includes(role());
+  if(m==='calendarioOperatori')return operatorCalendarRoles.includes(role());
+  return ROLES[role()].mods.includes(m);
+}
 const isStaffAdmin=()=>['admin','coordinatore'].includes(role());
 
 /* =====================================================================
@@ -330,7 +360,7 @@ const OPT={
   esito:['Intervento','Orientamento','Invio alla rete','Follow-up','Chiusura'],
   canaleout:['SMS','WhatsApp','Email'],
   tipocom:['Conferma appuntamento','Promemoria','Distribuzione','Variazione orario','Evento','Info di servizio'],
-  cat:['Alimentare','Non alimentare'],
+  cat:['Alimentare','Non alimentare','Infanzia'],
   unita:['kg','pz','lt','confezioni'],
   movtipo:['Entrata','Uscita','Rettifica'],
   fonte:['Banco Alimentare','Colletta','Donazione','Acquisto','Distribuzione','Rettifica inventario','Altro'],
@@ -369,18 +399,19 @@ const S={
     if(full)return'Persona già presente (stesso nome, cognome e data di nascita). Usa la scheda esistente per evitare duplicati.';
     if(same.length&&!await UI.confirm('Esiste già una persona con lo stesso nome e cognome. Vuoi salvarla comunque?',{title:'Possibile duplicato',ok:'Salva comunque'}))return'Salvataggio annullato.';
   },
-  actions:[{l:'Scheda',fn:id=>openScheda(id)}]},
+  extra:[{l:'N. scheda',h:r=>esc(r.codiceScheda||'—')},{l:'Stato anagrafico',h:r=>esc(personStatusLabels[personStatus(r)])}],
+  actions:[{l:'Scheda',ro:true,fn:id=>openScheda(id)}]},
  richieste:{title:'Richieste',sing:'richiesta',sort:'data',
   fields:[F('persona','Persona','ref',{ref:'persone',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('canale','Canale','select',{o:OPT.canale,list:1}),F('motivo','Motivo della richiesta','text',{req:1,list:1}),
    F('priorita','Priorità','select',{o:OPT.prio,def:'Ordinaria',list:1}),F('responsabile','Responsabile presa in carico','ref',{ref:'utenti',def:'__me'}),F('stato','Stato','select',{o:OPT.reqstato,def:'Aperta',list:1}),F('esito','Esito','text'),F('prossimo','Prossimo passo','text')],
   actions:[{l:'Fissa appuntamento',show:r=>r.stato!=='Chiusa'&&can('agenda'),fn:id=>{const r=DB.get('richieste',id);openRecord('appuntamenti',null,{persona:r.persona,data:today(),tipo:r.priorita==='Urgente'?'Urgente':'Ordinario'},()=>{DB.update('richieste',id,{stato:'Appuntamento fissato'});refresh()})}}]},
  appuntamenti:{title:'Appuntamenti',sing:'appuntamento',sort:'data',
   fields:[F('persona','Persona','ref',{ref:'persone',req:1,list:1}),F('data','Data','date',{req:1,list:1,def:'__today'}),F('ora','Ora','time',{list:1}),F('operatore','Operatore Centro Ascolto','ref',{ref:'utenti',list:1}),F('tipo','Tipo','select',{o:OPT.apptipo,def:'Ordinario',list:1}),F('stato','Stato','select',{o:OPT.appstato,def:'Programmato',list:1})],
-  actions:[{l:'Effettuato',show:r=>['Programmato','Confermato'].includes(r.stato),fn:id=>{DB.update('appuntamenti',id,{stato:'Effettuato'});refresh()}}]},
+  actions:[{l:'Promemoria',show:r=>r.stato!=='Annullato',fn:id=>openReminder(DB.get('appuntamenti',id))},{l:'Effettuato',show:r=>['Programmato','Confermato'].includes(r.stato),fn:id=>{DB.update('appuntamenti',id,{stato:'Effettuato'});refresh()}}]},
  colloqui:{title:'Colloqui (scheda colloquio)',sing:'colloquio',sort:'data',
   fields:[F('persona','Persona','ref',{ref:'persone',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('operatore','Operatore','ref',{ref:'utenti',def:'__me',list:1}),
-   F('bisogni','Bisogni emersi','textarea'),F('capacita','Capacità e talenti','textarea'),F('valutazione','Valutazione','textarea'),
-   F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('intervento','Intervento / orientamento deciso','text'),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data del prossimo contatto (facoltativa)','date',{list:1})],
+   F('bisogni','Bisogni emersi','textarea'),F('valutazione','Valutazione','textarea'),
+   F('esito','Esito','select',{o:OPT.esito,req:1,list:1}),F('prossimo','Prossimo passo','text'),F('dataFollowUp','Data del prossimo contatto (facoltativa)','date',{list:1})],
   extra:[{l:'Follow-up',h:r=>r.dataFollowUp||r.appuntamentoFollowup?esc(followUpState(r)):'—'}],
   actions:[
     {l:'Appuntamento collegato',show:r=>role()==='ascolto'&&!!r.appuntamentoOrigine&&
@@ -389,25 +420,33 @@ const S={
     {l:'Gestisci follow-up',show:r=>r.dataFollowUp||r.appuntamentoFollowup,fn:id=>openFollowUpDetails(DB.get('colloqui',id))}],
   after(r){const p=DB.get('persone',r.persona);if(!p)return;const patch={};if(r.esito==='Chiusura')patch.statoPratica='Chiusa';else if(['Aperta','Programmato'].includes(p.statoPratica))patch.statoPratica='In corso';if(p.percorso==='Accogliere')patch.percorso='Ascoltare';if(Object.keys(patch).length)DB.update('persone',p.id,patch)}},
  comunicazioni:{title:'Registro comunicazioni',sing:'comunicazione',sort:'data',noEdit:1,
-  fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('persona','Destinatario','ref',{ref:'persone',list:1}),
+  fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('pubblico','Invia a','select',{o:['Assistiti','Operatori'],def:'Assistiti',req:1,list:1}),
+    F('destinatario','Destinatario','select',{o:[],req:1}),
     F('canale','Canale','select',{o:OPT.canaleout,def:'WhatsApp',req:1,list:1}),F('tipo','Tipo','select',{o:OPT.tipocom,list:1,req:1}),F('testo','Testo','textarea',{req:1})],
   hook:communicationForm,
+  before(o,old){
+    if(old?.autore&&old.autore!==Auth.user.id&&!isStaffAdmin())return 'Puoi salvare un nuovo messaggio con il tuo account.';
+    if(o.pubblico==='Assistiti'&&o.destinatario!=='tutti')o.persona=o.destinatario;
+    o.autore=old?.autore||Auth.user.id;
+  },
+  buttons:[{l:'Aggiorna recapiti e pacchi storici',show:isStaffAdmin,fn:syncLegacyIntakes}],
   actions:[{l:'Apri messaggio',fn:id=>openRecord('comunicazioni',id)}]},
  articoli:{title:'Catalogo e giacenze',sing:'articolo',sort:'nome',asc:1,
   fields:[F('nome','Bene','text',{req:1,list:1}),F('categoria','Categoria','select',{o:OPT.cat,req:1,list:1}),F('unita','Unità di misura','select',{o:OPT.unita,def:'pz',list:1}),F('ubicazione','Ubicazione','text',{list:1}),F('soglia','Soglia minima (alert)','number',{def:0})],
   extra:[{l:'Giacenza',h:r=>`<b>${giacenza(r.id)}</b> ${esc(r.unita||'')}`},{l:'Stato',h:r=>{const g=giacenza(r.id);return g<=0?'<span class="badge bad">Esaurito</span>':(r.soglia&&g<=+r.soglia?'<span class="badge warn">Sottoscorta</span>':'<span class="badge ok">OK</span>')}}]},
- movimenti:{title:'Movimenti di magazzino',sing:'movimento',sort:'data',noEdit:1,noDelete:1,
-  fields:[F('articolo','Bene','ref',{ref:'articoli',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('tipo','Tipo','select',{o:OPT.movtipo,req:1,list:1}),F('quantita','Quantità (per le rettifiche anche negativa)','number',{req:1,list:1}),F('fonte','Fonte / causale','select',{o:OPT.fonte,list:1}),F('lotto','Lotto','text'),F('scadenza','Scadenza','date',{list:1}),F('note','Motivazione (obbligatoria per le rettifiche)','text',{list:1})],
+ movimenti:{title:'Movimenti di magazzino',sing:'movimento',sort:'scadenza',asc:1,noEdit:1,noDelete:1,
+  fields:[F('articolo','Bene','ref',{ref:'articoli',req:1,list:1}),F('data','Data','date',{def:'__today',req:1,list:1}),F('tipo','Tipo','select',{o:OPT.movtipo,req:1,list:1}),F('quantita','Quantità (per le rettifiche anche negativa)','number',{req:1,list:1}),F('fonte','Fonte / causale','select',{o:OPT.fonte,list:1}),F('lotto','Lotto','text',{list:1}),F('scadenza','Scadenza','date',{list:1}),F('note','Motivazione (obbligatoria per le rettifiche)','text',{list:1})],
   before(o){const q=+o.quantita;if(o.tipo!=='Rettifica'&&!(q>0))return'La quantità deve essere maggiore di zero.';if(o.tipo==='Rettifica'&&(!q||!String(o.note||'').trim()))return'Per una rettifica servono quantità (diversa da 0) e motivazione.';if(o.tipo==='Uscita'&&q>giacenza(o.articolo))return`Giacenza insufficiente: disponibili ${giacenza(o.articolo)}.`},
   note:'I movimenti non si modificano né si eliminano: per correggere si registra una rettifica motivata.'},
  distribuzioni:{title:'Distribuzioni',sing:'distribuzione',sort:'data',
   fields:[F('data','Data','date',{def:'__today',req:1,list:1}),F('tipo','Tipo','select',{o:OPT.disttipo,def:'Ordinaria',req:1,list:1}),F('persona','Persona / nucleo','ref',{ref:'persone',req:1,list:1}),F('esito','Esito','select',{o:OPT.distesito,def:'Pianificata',list:1}),
    F('motivazione','Motivazione (obbligatoria se straordinaria)','text'),F('items','Beni del pacco','items',{list:1}),F('operatore','Operatore','ref',{ref:'utenti',def:'__me'})],
-  before(o,old){if(old&&old.scaricato)return'Distribuzione già consegnata: non modificabile.';if(o.tipo==='Straordinaria'&&!String(o.motivazione||'').trim())return'La distribuzione straordinaria richiede una motivazione.';if(o.esito==='Consegnata'){const e=scarica(o);if(e)return e;o.scaricato=true}},
-  actions:[{l:'Segna consegnata',show:r=>r.esito==='Pianificata',fn:id=>{const d=DB.get('distribuzioni',id);const c=Object.assign({},d,{esito:'Consegnata'});const e=scarica(c);if(e){toast(e);return}DB.update('distribuzioni',id,{esito:'Consegnata',scaricato:true});refresh();toast('Consegna registrata: giacenze aggiornate')}},
-           {l:'Mancato ritiro',show:r=>r.esito==='Pianificata',fn:id=>{DB.update('distribuzioni',id,{esito:'Mancato ritiro'});refresh()}}],
+  before(o,old){if(old&&old.scaricato)return'Distribuzione già consegnata: non modificabile.';if(o.tipo==='Straordinaria'&&!String(o.motivazione||'').trim())return'La distribuzione straordinaria richiede una motivazione.';},
+  actions:[{l:'Segna consegnata',show:r=>r.esito==='Pianificata',fn:id=>finishPackage(id,'Consegnata')},
+           {l:'Mancato ritiro',show:r=>r.esito==='Pianificata',fn:id=>finishPackage(id,'Mancato ritiro')}],
   noDeleteIf:r=>r.scaricato,noEditIf:r=>r.scaricato,
-  buttons:[{l:'Genera distribuzione mensile ordinaria',fn:()=>generaMensile()}]},
+  buttons:[{l:'Genera distribuzione mensile ordinaria',show:canGeneratePackages,fn:generaMensile},
+    {l:'Riepiloghi e PDF',ro:true,fn:storedPackageSummaries}]},
  volontari:{title:'Anagrafica volontari e operatori',sing:'volontario',sort:'cognome',asc:1,
   fields:[F('cognome','Cognome','text',{req:1,list:1}),F('nome','Nome','text',{req:1,list:1}),F('telefono','Telefono','tel',{list:1}),F('email','Email','email',{list:1}),F('mansione','Mansione','select',{o:['Front Office','Magazzino','Specializzazione','Altro'],list:1}),F('specializzazione','Specializzazione (es. idraulico, medico, assicuratore)','text',{list:1}),F('stato','Stato','select',{o:OPT.volstato,def:'Attivo',list:1}),F('dataInizio','Inizio servizio','date',{list:1}),
    F('competenze','Competenze','textarea'),F('disponibilita','Disponibilità','textarea'),F('utente','Account di accesso collegato','ref',{ref:'utenti'})],
@@ -457,24 +496,212 @@ function label(c,id){
     default:return id;
   }
 }
-function scarica(d){
-  const tot={};for(const i of (d.items||[])){if(i.articolo&&+i.qta>0)tot[i.articolo]=(tot[i.articolo]||0)+ +i.qta}
-  const ids=Object.keys(tot);if(!ids.length)return'Aggiungi almeno un bene prima di registrare la consegna.';
-  for(const a of ids){if(giacenza(a)<tot[a])return`Giacenza insufficiente per "${label('articoli',a)}" (disponibili ${giacenza(a)}).`}
-  for(const a of ids)DB.add('movimenti',{articolo:a,data:d.data||today(),tipo:'Uscita',quantita:tot[a],fonte:'Distribuzione',note:`Distribuzione ${d.tipo||''} – ${label('persone',d.persona)}`});
-  return null;
+const stockSettingsRef=()=>doc(fs,'configCaritas','magazzino');
+const stockVersionRef=()=>doc(fs,'configCaritas','versioneMagazzino');
+const canGeneratePackages=()=>isStaffAdmin()||(role()==='magazzino'&&DB.get('configCaritas','magazzino')?.operatori===true);
+const stockRows=async coll=>rowsFrom(await getDocsFromServer(collection(fs,coll)));
+const asNumber=number=>new Intl.NumberFormat('it-IT',{maximumFractionDigits:3}).format(number);
+const addStockVersion=(tx,current)=>tx.set(stockVersionRef(),{revisione:(current.data()?.revisione||0)+1});
+
+function openStockSettings(){
+  const cfg=DB.get('configCaritas','magazzino')||{riserva:0,operatori:false};
+  openForm({title:'Impostazioni magazzino',values:cfg,fields:[F('riserva','Percentuale da tenere in magazzino','number',{req:1}),
+    F('operatori','Gli operatori di magazzino possono generare la distribuzione mensile','check')],
+    onSave:async values=>{
+      if(!Number.isInteger(values.riserva)||values.riserva<0||values.riserva>100)return 'Indica una percentuale intera da 0 a 100.';
+      await setDoc(stockSettingsRef(),values);toast('Impostazioni salvate');
+    }});
 }
-async function generaMensile(){
-  const data=await UI.prompt('Inserisci la data della distribuzione (AAAA-MM-GG):',today(),{title:'Distribuzione mensile'});if(data===null)return;
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(data)){UI.err('Data non valida. Usa il formato AAAA-MM-GG, per esempio 2026-11-15.',{title:'Data non valida'});return}
-  const ym=data.slice(0,7);let n=0;
-  for(const p of DB.all('persone')){
-    if(p.statoPratica==='Chiusa')continue;
-    if(DB.all('distribuzioni').some(d=>d.persona===p.id&&d.tipo==='Ordinaria'&&String(d.data).slice(0,7)===ym))continue;
-    DB.add('distribuzioni',{data,tipo:'Ordinaria',persona:p.id,esito:'Pianificata',items:[],operatore:Auth.user.id});n++;
+
+async function saveWarehouseMovement(values){
+  const ref=doc(collection(fs,'movimenti'));
+  const record={...values,id:ref.id,creatoIl:new Date().toISOString(),creatoDa:Auth.user.username};
+  const error=await runTransaction(fs,async tx=>{
+    const stamp=await tx.get(stockVersionRef());
+    if(record.tipo==='Uscita'){
+      const allocation=allocateDelivery(await stockRows('movimenti'),[{articolo:record.articolo,qta:record.quantita,lotto:record.lotto}],record.data);
+      if(allocation.missing)return 'Giacenza insufficiente per il bene o lotto selezionato.';
+    }
+    tx.set(ref,record);
+    if(record.tipo==='Entrata'&&record.fonte==='Donazione'){
+      const art=DB.get('articoli',record.articolo)||{};
+      tx.set(doc(fs,'donazioniMagazzino',ref.id),{data:record.data,bene:art.nome||'Bene',quantita:record.quantita,unita:art.unita||'',stato:'Da assegnare'});
+    }
+    addStockVersion(tx,stamp);
+    return '';
+  });
+  if(error)return {error};
+  Audit.log('crea','movimenti',ref.id);
+  return {record};
+}
+
+async function savePackage(id,patch){
+  const ref=id?doc(fs,'distribuzioni',id):doc(collection(fs,'distribuzioni'));
+  const outcome=await runTransaction(fs,async tx=>{
+    const stamp=await tx.get(stockVersionRef()),snapshot=await tx.get(ref);
+    const previous=snapshot.data();
+    if(id&&!previous)return {error:'Distribuzione non disponibile.'};
+    if(previous?.scaricato)return {error:'Distribuzione già consegnata.'};
+    const next={...previous,...patch,id:ref.id};
+    if(next.esito==='Consegnata'){
+      if(!next.items?.length)return {error:'Aggiungi almeno un bene al pacco.'};
+      const deliver=allocateDelivery(await stockRows('movimenti'),next.items,today());
+      if(deliver.missing)return {error:'Giacenza disponibile insufficiente per '+label('articoli',deliver.missing)+'.'};
+      if(!deliver.rows.length)return {error:'Indica quantità valide.'};
+      for(const row of deliver.rows){
+        const movement=doc(collection(fs,'movimenti'));
+        tx.set(movement,{id:movement.id,articolo:row.articolo,quantita:row.qta,lotto:row.lotto,scadenza:row.scadenza,
+          tipo:'Uscita',fonte:'Distribuzione',data:today(),distribuzione:ref.id,creatoIl:new Date().toISOString(),creatoDa:Auth.user.username});
+      }
+      next.scaricato=true;
+    }
+    if(!previous){next.creatoIl=new Date().toISOString();next.creatoDa=Auth.user.username}
+    tx.set(ref,next);addStockVersion(tx,stamp);
+    return {record:next};
+  });
+  if(outcome.record)Audit.log(id?'modifica':'crea','distribuzioni',ref.id);
+  return outcome;
+}
+
+async function finishPackage(id,esito){
+  try{
+    const result=await savePackage(id,{esito});
+    if(result.error){toast(result.error);return}
+    toast(esito==='Consegnata'?'Consegna registrata e giacenza aggiornata':'Mancato ritiro registrato');refresh();
+  }catch(error){werr(error)}
+}
+
+function packageSummary(packs,articles){
+  const lookup=new Map(articles.map(a=>[a.id,a]));
+  function totals(items){
+    const quantities=new Map();
+    for(const item of items)quantities.set(item.articolo,Math.round(((quantities.get(item.articolo)||0)+item.qta)*1000)/1000);
+    return [...quantities.entries()].sort(([a],[b])=>a.localeCompare(b))
+      .map(([id,qta])=>({id,nome:lookup.get(id)?.nome||id,unita:lookup.get(id)?.unita||'',qta}));
   }
-  toast(n?`Create ${n} distribuzioni pianificate (persone con pratica non chiusa)`:'Nessuna nuova distribuzione da creare');refresh();
+  return {totali:totals(packs.flatMap(p=>p.items)),gruppi:Object.keys(packageNames).map(key=>{
+    const members=packs.filter(p=>p.codicePacco===key);
+    const variants=new Map();
+    for(const pack of members){
+      const items=totals(pack.items);
+      const signature=JSON.stringify(items);
+      if(!variants.has(signature))variants.set(signature,{items,n:0});
+      variants.get(signature).n++;
+    }
+    return {key,n:members.length,variants:[...variants.values()]};
+  })};
 }
+function summaryText(summary){
+  const items=rows=>rows.map(i=>i.nome+' '+asNumber(i.qta)+(i.unita?' '+i.unita:'')).join(', ')||'Nessun bene';
+  return [`Famiglie: ${summary.gruppi.reduce((sum,g)=>sum+g.n,0)}`,
+    'Totale beni: '+items(summary.totali),
+    ...summary.gruppi.flatMap(g=>[`${g.key} · ${packageNames[g.key]} · ${g.n} pacchi`,...g.variants.map(v=>`${v.n} pacchi: ${items(v.items)}`)])];
+}
+async function distributionPdf(data,summary,share){
+  try{
+    if(!globalThis.jspdf?.jsPDF)await new Promise((resolve,reject)=>{
+      const script=document.createElement('script');script.src='./vendor/jspdf.umd.min.js';script.onload=resolve;script.onerror=reject;document.head.append(script);
+    });
+    const report=new globalThis.jspdf.jsPDF({format:'a4'});
+    await addPdfLogo(report);
+    report.setFontSize(15);report.text('Distribuzione mensile Caritas',15,18);
+    report.setFontSize(11);report.text(fmt(data),15,27);
+    let y=43;
+    for(const line of summaryText(summary))for(const row of report.splitTextToSize(line,180)){
+      if(y>279){report.addPage();y=18}
+      report.text(row,15,y);y+=6;
+    }
+    const filename=`Distribuzione-Caritas-${data}.pdf`;
+    const file=new File([report.output('blob')],filename,{type:'application/pdf'});
+    if(share&&navigator.canShare?.({files:[file]}))await navigator.share({files:[file],title:'Riepilogo distribuzione Caritas'});
+    else report.save(filename);
+  }catch(error){if(error.name!=='AbortError')werr(error)}
+}
+
+async function generaMensile(){
+  if(!canGeneratePackages())return;
+  openForm({title:'Genera distribuzione mensile ordinaria',fields:[F('data','Data distribuzione','date',{def:'__today',req:1})],
+    onSave:async ({data})=>{
+      const monthly=doc(fs,'pianiDistribuzione',data.slice(0,7));
+      const stamp=await getDocFromServer(stockVersionRef());
+      const [people,articles,movements,distributions,settings,existing]=await Promise.all([
+        stockRows('persone'),stockRows('articoli'),stockRows('movimenti'),stockRows('distribuzioni'),getDocFromServer(stockSettingsRef()),getDocFromServer(monthly),
+      ]);
+      if(existing.exists()){showStockSummary(existing.data());return}
+      if(!isStaffAdmin()&&!settings.data()?.operatori)return 'Generazione riservata ad admin e coordinatore.';
+      const taken=new Set(distributions.filter(d=>d.tipo==='Ordinaria'&&d.data?.slice(0,7)===data.slice(0,7)).map(d=>d.persona));
+      const eligible=people.filter(p=>isActivePerson(p)&&p.paccoAlimentare===true&&p.statoPratica!=='Chiusa'&&!taken.has(p.id));
+      if(!eligible.length)return 'Nessuna famiglia attiva con pacco alimentare da pianificare per questo mese.';
+      const packs=planPackages({people:eligible,articles,movements,reservations:distributions.filter(d=>d.esito==='Pianificata'),date:data,reserve:settings.data()?.riserva||0});
+      if(!packs.some(p=>p.items.length))return 'Nessuna scorta distribuibile alla data scelta.';
+      if(packs.length>480)return 'Questo piano supera 480 famiglie, il limite per il salvataggio in un’unica operazione.';
+      const summary=packageSummary(packs,articles);
+      const preview=modal(`<h3>Riepilogo distribuzione del ${esc(fmt(data))}</h3>
+        ${summaryText(summary).map(line=>`<p>${esc(line)}</p>`).join('')}
+        <button class="btn" data-save-plan>Conferma e genera i pacchi</button>`,true);
+      $('[data-save-plan]',preview).onclick=async e=>{
+        const button=e.currentTarget;button.disabled=true;
+        try{
+          const saved=await runTransaction(fs,async tx=>{
+            const current=await tx.get(stockVersionRef()),month=await tx.get(monthly),currentSettings=await tx.get(stockSettingsRef());
+            if(month.exists()||(current.data()?.revisione||0)!==(stamp.data()?.revisione||0)||
+              JSON.stringify(currentSettings.data()||{})!==JSON.stringify(settings.data()||{}))return false;
+            for(const p of packs){
+              const id=monthly.id+'_'+p.persona;
+              tx.set(doc(fs,'distribuzioni',id),{...p,id,data,tipo:'Ordinaria',esito:'Pianificata',piano:monthly.id,operatore:Auth.user.id});
+            }
+            tx.set(monthly,{data,summary,creatoDa:Auth.user.id});
+            addStockVersion(tx,current);return true;
+          });
+          if(!saved){toast('Il piano o le scorte sono cambiati. Riapri la generazione.');return}
+          preview.remove();showStockSummary({data,summary});Audit.log('genera piano','distribuzioni',monthly.id);refresh();
+        }catch(error){werr(error)}finally{button.disabled=false}
+      };
+    }});
+}
+function showStockSummary(plan){
+  const view=modal(`<h3>Distribuzione del ${esc(fmt(plan.data))}</h3>
+    ${summaryText(plan.summary).map(line=>`<p>${esc(line)}</p>`).join('')}
+    <div class="toolbar"><button class="btn" data-pdf>Salva o stampa PDF</button><button class="btn ghost" data-share>Condividi PDF</button></div>`,true);
+  $('[data-pdf]',view).onclick=()=>distributionPdf(plan.data,plan.summary,false);
+  $('[data-share]',view).onclick=()=>distributionPdf(plan.data,plan.summary,true);
+}
+function storedPackageSummaries(){
+  const plans=DB.all('pianiDistribuzione').slice().sort((a,b)=>b.data.localeCompare(a.data));
+  const view=modal(`<h3>Riepiloghi distribuzioni</h3><div class="calendar-list">${plans.map(plan=>`<button class="btn ghost" data-plan="${esc(plan.id)}">${esc(fmt(plan.data))}</button>`).join('')||'<p>Nessun piano registrato.</p>'}</div>`);
+  $$('[data-plan]',view).forEach(button=>button.onclick=()=>{view.remove();const plan=plans.find(p=>p.id===button.dataset.plan);
+    const packs=DB.all('distribuzioni').filter(row=>row.piano===plan.id);
+    showStockSummary({...plan,summary:packs.length?packageSummary(packs,DB.all('articoli')):plan.summary})});
+}
+
+function showIncomingDonations(host){
+  if(!can('donatori')||role()==='parroco')return;
+  const incoming=DB.all('donazioniMagazzino').filter(r=>r.stato==='Da assegnare').sort((a,b)=>b.data.localeCompare(a.data));
+  if(!incoming.length)return;
+  const notice=document.createElement('section');notice.className='panel';
+  notice.innerHTML=`<h3>Nuove donazioni dal magazzino (${incoming.length})</h3><div class="calendar-list">
+    ${incoming.map(r=>`<button class="btn ghost" data-donation="${esc(r.id)}">${esc(fmt(r.data))} · ${esc(r.bene)} · ${esc(asNumber(r.quantita))} ${esc(r.unita)}</button>`).join('')}</div>`;
+  host.prepend(notice);
+  $$('[data-donation]',notice).forEach(button=>button.onclick=()=>{
+    const r=incoming.find(entry=>entry.id===button.dataset.donation);
+    openForm({title:'Assegna donatore · '+r.bene,fields:[F('donatore','Donatore','ref',{ref:'donatori',req:1})],
+      onSave:async ({donatore})=>{
+        const donation=doc(fs,'donazioni','magazzino_'+r.id);
+        const error=await runTransaction(fs,async tx=>{
+          const ref=doc(fs,'donazioniMagazzino',r.id);
+          const fresh=(await tx.get(ref)).data();
+          if(!fresh||fresh.stato!=='Da assegnare')return 'Donazione già assegnata.';
+          tx.update(ref,{stato:'Assegnata',donatore,assegnataIl:new Date().toISOString()});
+          tx.set(donation,{id:donation.id,donatore,data:fresh.data,tipo:'Materiale',valore:fresh.quantita,
+            descrizione:fresh.bene+' · '+fresh.quantita+' '+fresh.unita,movimento:r.id});
+          return '';
+        });
+        if(error)return error;
+        Audit.log('assegna donatore','donazioni',donation.id);refresh();toast('Donatore assegnato');
+      }});
+  });
+}
+
 function magAlerts(){
   const t=today(),lim=addDays(t,30);
   const sotto=DB.all('articoli').filter(a=>+a.soglia>0&&giacenza(a.id)<=+a.soglia);
@@ -510,6 +737,7 @@ function fieldHTML(f,v){
 }
 function addItemRow(box,it){
   const r=document.createElement('div');r.className='irow';
+  r.dataset.original=it?.articolo||'';r.dataset.lotto=it?.lotto||'';r.dataset.scadenza=it?.scadenza||'';
   r.innerHTML=`<select class="i-art"><option value="">— bene —</option>${refOptions('articoli').map(o=>`<option value="${o.id}"${it&&it.articolo===o.id?' selected':''}>${esc(o.l)} (disp. ${giacenza(o.id)})</option>`).join('')}</select><input class="i-qta" type="number" min="0" step="any" placeholder="Qtà" value="${it?esc(it.qta):''}"><button type="button" class="btn small ghost">×</button>`;
   $('button',r).onclick=()=>r.remove();box.appendChild(r);
 }
@@ -522,7 +750,7 @@ function readForm(fields,form){
     const el=$('#f_'+f.k,form);if(!el)continue;
     if(f.t==='check')o[f.k]=el.checked;
     else if(f.t==='multiref')o[f.k]=$$('input:checked',el).map(i=>i.value);
-    else if(f.t==='items')o[f.k]=$$('.irow',el).map(r=>({articolo:$('.i-art',r).value,qta:+$('.i-qta',r).value||0})).filter(i=>i.articolo&&i.qta>0);
+    else if(f.t==='items')o[f.k]=$$('.irow',el).map(r=>({articolo:$('.i-art',r).value,qta:+$('.i-qta',r).value||0,...(r.dataset.original===$('.i-art',r).value?{lotto:r.dataset.lotto,scadenza:r.dataset.scadenza}:{})})).filter(i=>i.articolo&&i.qta>0);
     else if(f.t==='number')o[f.k]=el.value===''?'':+el.value;
     else o[f.k]=el.value.trim();
   }
@@ -552,12 +780,13 @@ function openForm({title,fields,values,onSave,hook,wide,schedule}){
   return ov;
 }
 function openRecord(coll,id,prefill,after){
-  if(coll==='persone'&&front())return openIntake(id,after);
+  if(coll==='persone'&&canManageIntake())return openIntake(id,after);
   if(coll==='appuntamenti'&&!id)return openScheduler(prefill,after);
   const sc=S[coll],old=id?DB.get(coll,id):null;
+  if(coll==='comunicazioni'&&role()==='parroco')return;
   if(id&&!old)return;
   const owner=role()==='ascolto'?({richieste:'responsabile',colloqui:'operatore'})[coll]:null;
-  if(owner&&old&&old[owner]!==Auth.user.id)return;
+  if(owner&&old&&(old[owner]!==Auth.user.id||coll==='colloqui'))return;
   const interviewMeeting=coll==='colloqui'?(old?.appuntamentoOrigine||prefill?.appuntamentoOrigine):null;
   const fields=visibleFields(sc).filter(f=>f.k!==owner&&!(interviewMeeting&&['persona','operatore'].includes(f.k)));
   const editingAppointment=coll==='appuntamenti'&&old;
@@ -566,9 +795,9 @@ function openRecord(coll,id,prefill,after){
   if(editableContact)fields.push(F('dataFollowUp','Data prossimo contatto (facoltativa)','date'));
   const schedule=coll==='colloqui'&&(!old||followUpState(old)==='Da gestire');
   openForm({title:(old?'Modifica ':'Nuovo/a ')+sc.sing,fields,values:{...old,...prefill,...(editableContact?{dataFollowUp:followUp.dataFollowUp||''}:{})},wide:fields.length>6,schedule,
-    hook:editingAppointment?form=>{
+    hook:coll==='colloqui'&&role()==='ascolto'?form=>interviewHistory(form,old?.persona||prefill?.persona):editingAppointment?form=>{
       const op=$('#f_operatore',form);
-      const choices=DB.all('utenti').filter(u=>(u.attivo&&u.ruolo==='ascolto')||u.id===old.operatore);
+      const choices=DB.all('utenti').filter(u=>(u.attivo&&userRoles(u).includes('ascolto'))||u.id===old.operatore);
       op.innerHTML='<option value="">Seleziona</option>'+choices.map(u=>`<option value="${esc(u.id)}">${esc(label('utenti',u.id))}</option>`).join('');
       op.value=old.operatore||'';
       if(role()==='ascolto')op.disabled=true;
@@ -602,6 +831,10 @@ function openRecord(coll,id,prefill,after){
         const index=DB.all(coll).findIndex(row=>row.id===reference.id);
         if(index<0)DB.all(coll).push(rec);else DB.all(coll)[index]=rec;
         Audit.log(old?'modifica':'crea',coll,reference.id);
+      }else if(coll==='movimenti'||coll==='distribuzioni'){
+        const result=coll==='movimenti'?await saveWarehouseMovement(obj):await savePackage(id,obj);
+        if(result.error)return result.error;
+        rec=result.record;
       }else if(coll==='eventi')rec=await saveCalendarEvent(old,obj);
       else if(old){DB.update(coll,id,obj);rec=DB.get(coll,id)}else rec=DB.add(coll,obj);
       if(sc.after)sc.after(rec,old);
@@ -620,7 +853,7 @@ function modal(html,wide){
    SCHEDA PERSONA
    ===================================================================== */
 function openScheda(id){
-  if(front())return openIntakeDetails(id);
+  if(['frontoffice','ascolto','parroco'].includes(role()))return openIntakeDetails(id);
   const p=DB.get('persone',id);if(!p)return;
   const ev=[];
   DB.all('richieste').filter(x=>x.persona===id).forEach(x=>ev.push([x.data,'Richiesta',`${x.motivo||''} – ${x.stato||''}`]));
@@ -661,7 +894,7 @@ function cell(f,r){
     case'date':return esc(fmt(v));
     case'check':return v?'✔':'';
     case'multiref':return esc((v||[]).length?`${v.length}: `+v.map(i=>label(f.ref,i)).join(', '):'');
-    case'items':return esc((v||[]).map(i=>`${label('articoli',i.articolo)} ×${i.qta}`).join(', '));
+    case'items':return r.codicePacco?esc(r.codicePacco):esc((v||[]).map(i=>`${label('articoli',i.articolo)} ×${i.qta}`).join(', '));
     case'textarea':return esc(String(v||'').slice(0,90));
     case'select':return v?`<span class="badge ${tone(v)}">${esc(v)}</span>`:'';
     default:return esc(v);
@@ -669,22 +902,41 @@ function cell(f,r){
 }
 function renderSection(host,coll,ro){
   const sc=S[coll],fields=visibleFields(sc).filter(f=>f.list),extra=sc.extra||[];
-  const canDel=!ro&&(isStaffAdmin()||(coll==='colloqui'&&role()==='ascolto'))&&!sc.noDelete;
+  const canDel=!ro&&isStaffAdmin()&&coll!=='persone'&&!sc.noDelete;
   host.innerHTML=`${sc.note?`<div class="banner">${esc(sc.note)}</div>`:''}
-   <div class="toolbar"><input class="search" placeholder="Cerca…" value="${esc(state.q[coll]||'')}">${ro?'':'<button class="btn" data-new>+ Nuovo/a</button>'}${(sc.buttons||[]).map((b,i)=>`<button class="btn gold" data-b="${i}">${esc(b.l)}</button>`).join('')}<span class="sp"></span>${front()?'':'<button class="btn ghost small noprint" data-csv>Esporta CSV</button>'}</div>
+   <div class="toolbar"><input class="search" placeholder="Cerca…" value="${esc(state.q[coll]||'')}">${ro?'':'<button class="btn" data-new>+ Nuovo/a</button>'}${(sc.buttons||[]).filter(b=>(!ro||b.ro)&&(!b.show||b.show())).map(b=>`<button class="btn gold" data-b="${sc.buttons.indexOf(b)}">${esc(b.l)}</button>`).join('')}<span class="sp"></span>${front()?'':'<button class="btn ghost small noprint" data-csv>Esporta CSV</button>'}</div>
    <div class="tablewrap"><table><thead><tr>${fields.map(f=>`<th>${esc(f.l.replace(/\s*\(.*\)/,''))}</th>`).join('')}${extra.map(x=>`<th>${esc(x.l)}</th>`).join('')}<th></th></tr></thead><tbody></tbody></table></div>`;
   const tb=$('tbody',host),inp=$('.search',host);
   function draw(){
     const q=(state.q[coll]||'').toLowerCase();
     let rows=rowsFor(coll).slice();
-    const k=sc.sort;rows.sort((a,b)=>{const c=String(a[k]||'').localeCompare(String(b[k]||''),'it');return sc.asc?c:-c});
-    if(q)rows=rows.filter(r=>fields.map(f=>cell(f,r).replace(/<[^>]*>/g,'')).join(' ').toLowerCase().includes(q));
+    const selected=$('[data-list-filter]',host);
+    if(selected?.value){
+      if(coll==='persone')rows=rows.filter(r=>personStatus(r)===selected.value);
+      if(coll==='colloqui')rows=rows.filter(r=>r.persona===selected.value);
+      if(coll==='movimenti')rows=rows.filter(r=>r.tipo===selected.value);
+    }
+    const k=sc.sort;rows.sort((a,b)=>{const c=String(a[k]||(k==='scadenza'?'9999':'')).localeCompare(String(b[k]||(k==='scadenza'?'9999':'')),'it');return sc.asc?c:-c});
+    if(q)rows=rows.filter(r=>[r.codiceScheda,...fields.map(f=>cell(f,r).replace(/<[^>]*>/g,''))].join(' ').toLowerCase().includes(q));
     if(!rows.length){tb.innerHTML=`<tr><td colspan="${fields.length+extra.length+1}" class="empty">Nessun elemento</td></tr>`;return}
     tb.innerHTML=rows.map(r=>`<tr data-id="${r.id}">${fields.map(f=>`<td>${cell(f,r)}</td>`).join('')}${extra.map(x=>`<td>${x.h(r)}</td>`).join('')}<td class="acts">${
       (sc.actions||[]).filter(a=>!ro||a.ro).filter(a=>!a.show||a.show(r)).map((a,i)=>`<button class="btn small gold" data-a="${sc.actions.indexOf(a)}">${esc(a.l)}</button>`).join('')}${
-      (!ro&&!sc.noEdit&&!(front()&&coll==='persone')&&!(sc.noEditIf&&sc.noEditIf(r)))?'<button class="btn small ghost" data-e>Modifica</button>':''}${
-      (canDel&&!(sc.noDeleteIf&&sc.noDeleteIf(r)))?'<button class="btn small danger" data-d>Elimina</button>':''}</td></tr>`).join('');
+      (!ro&&!sc.noEdit&&!(role()==='ascolto'&&coll==='colloqui')&&!(sc.noEditIf&&sc.noEditIf(r)))?'<button class="btn small ghost" data-e>Modifica</button>':''}${
+      (coll==='persone'&&canManageIntake()&&!ro?(personStatus(r)==='attivo'?'<button class="btn small ghost" data-person-status="disattivato">Disattiva</button> <button class="btn small danger" data-person-status="eliminato">Elimina</button>':'<button class="btn small" data-person-status="attivo">Riattiva</button>'):'')
+      }${(canDel&&!(sc.noDeleteIf&&sc.noDeleteIf(r)))?'<button class="btn small danger" data-d>Elimina</button>':''}</td></tr>`).join('');
   }
+  const filter=document.createElement('select');
+  filter.dataset.listFilter='';
+  if(coll==='persone')filter.innerHTML='<option value="">Tutti gli stati</option>'+Object.entries(personStatusLabels).map(([v,l])=>`<option value="${v}">${l}</option>`).join('');
+  if(coll==='colloqui')filter.innerHTML='<option value="">Tutte le persone</option>'+refOptions('persone').map(r=>`<option value="${esc(r.id)}">${esc(r.l)}</option>`).join('');
+  if(coll==='movimenti')filter.innerHTML='<option value="">Tutti i tipi di movimento</option>'+OPT.movtipo.map(v=>`<option>${v}</option>`).join('');
+  if(filter.options.length){
+    filter.setAttribute('aria-label',coll==='colloqui'?'Filtra per persona':coll==='persone'?'Stato anagrafico':'Tipo movimento');
+    inp.after(filter);filter.value=state.q[coll+'Filtro']||'';
+    filter.onchange=()=>{state.q[coll+'Filtro']=filter.value;draw()};
+  }
+  if(coll==='persone')inp.placeholder='Cerca per nome o numero scheda…';
+  if(coll==='movimenti')inp.placeholder='Cerca per bene o numero lotto…';
   draw();
   inp.oninput=()=>{state.q[coll]=inp.value;draw()};
   const nb=$('[data-new]',host);if(nb)nb.onclick=()=>openRecord(coll);
@@ -692,7 +944,8 @@ function renderSection(host,coll,ro){
   const csv=$('[data-csv]',host);if(csv)csv.onclick=()=>exportCSV(coll);
   tb.onclick=e=>{
     const t=e.target.closest('button');if(!t)return;const id=t.closest('tr').dataset.id;
-    if(t.dataset.e!==undefined)openRecord(coll,id);
+    if(t.dataset.personStatus!==undefined)changePersonStatus(id,t.dataset.personStatus);
+    else if(t.dataset.e!==undefined)openRecord(coll,id);
     else if(t.dataset.d!==undefined&&coll==='colloqui')deleteInterview(id);
     else if(t.dataset.d!==undefined){UI.confirm('Questa operazione non può essere annullata.',{title:'Eliminare questo elemento?',ok:'Elimina',danger:true}).then(async y=>{
       if(!y)return;
@@ -775,6 +1028,7 @@ function renderDashboard(host){
   $$('[data-kpi-record]',host).forEach(button=>button.onclick=()=>openRecord(button.dataset.kpiRecord,button.dataset.recordId));
   if(listening)renderListeningAppointments(host);
   if(isStaffAdmin())availabilityNotice(host);
+  showIncomingDonations(host);
 }
 function renderReport(host){
   const mesi=[];for(let i=5;i>=0;i--){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-i);mesi.push(d.getFullYear()+'-'+pad(d.getMonth()+1))}
@@ -805,9 +1059,9 @@ function modOf(c){const m=MODS.find(x=>x.secs&&x.secs.includes(c)&&!x.ro);return
 function renderInventario(host){
   if(state.inv)return renderInvDettaglio(host,state.inv);
   const l=DB.all('inventari').slice().sort((a,b)=>b.data.localeCompare(a.data));
-  host.innerHTML=`<h2>Inventario semestrale</h2><div class="toolbar"><button class="btn" id="bn">+ Nuova sessione di inventario</button></div>
+  host.innerHTML=`<h2>Inventario semestrale</h2>${role()==='parroco'?'':'<div class="toolbar"><button class="btn" id="bn">+ Nuova sessione di inventario</button></div>'}
    <div class="tablewrap"><table><thead><tr><th>Data</th><th>Stato</th><th>Righe</th><th>Differenze</th><th></th></tr></thead><tbody>${l.map(i=>`<tr><td>${fmt(i.data)}</td><td><span class="badge ${i.stato==='Approvato'?'ok':'warn'}">${esc(i.stato)}</span></td><td>${i.righe.length}</td><td>${i.righe.filter(r=>r.conta!==''&&r.conta!==undefined&&+r.conta!==+r.teorica).length}</td><td class="acts"><button class="btn small gold" data-o="${i.id}">Apri</button></td></tr>`).join('')||'<tr><td colspan="5" class="empty">Nessun inventario</td></tr>'}</tbody></table></div>`;
-  $('#bn',host).onclick=()=>{
+  const addInventory=$('#bn',host);if(addInventory)addInventory.onclick=()=>{
     const arts=DB.all('articoli');if(!arts.length){toast('Prima inserisci i beni nel catalogo del magazzino');return}
     const inv=DB.add('inventari',{data:today(),stato:'Aperto',righe:arts.map(a=>({articolo:a.id,teorica:giacenza(a.id),conta:'',motivo:''}))});
     state.inv=inv.id;refresh();
@@ -816,7 +1070,7 @@ function renderInventario(host){
 }
 function renderInvDettaglio(host,id){
   const inv=DB.get('inventari',id);if(!inv){state.inv=null;return renderInventario(host)}
-  const open=inv.stato==='Aperto';
+  const open=inv.stato==='Aperto'&&role()!=='parroco';
   host.innerHTML=`<h2>Inventario del ${fmt(inv.data)} <span class="badge ${open?'warn':'ok'}">${esc(inv.stato)}</span></h2>
    <div class="toolbar noprint"><button class="btn ghost" id="bb">← Elenco</button>${open?'<button class="btn gold" id="bs">Salva bozza</button><button class="btn" id="ba">Approva e applica rettifiche</button>':''}<button class="btn ghost" onclick="window.print()">Stampa</button></div>
    ${open?'<div class="banner">Inserisci la quantità contata. Dove c\'è differenza la motivazione è obbligatoria. Alla approvazione il confronto avviene con la giacenza di quel momento.</div>':''}
@@ -833,10 +1087,27 @@ function renderInvDettaglio(host,id){
     const diff=rows.map(r=>({r,th:giacenza(r.articolo)})).map(x=>Object.assign(x,{d:Math.round((+x.r.conta-x.th)*1000)/1000})).filter(x=>x.d!==0);
     if(diff.some(x=>!x.r.motivo))return UI.err('Inserisci la motivazione per ogni differenza.',{title:'Dati mancanti'});
     if(!await UI.confirm(`Verranno registrate ${diff.length} rettifiche di magazzino e le giacenze saranno aggiornate.`,{title:"Approvare l'inventario?",ok:'Approva'}))return;
-    diff.forEach(x=>DB.add('movimenti',{articolo:x.r.articolo,data:today(),tipo:'Rettifica',quantita:x.d,fonte:'Rettifica inventario',note:`Inventario ${fmt(inv.data)}: ${x.r.motivo}`}));
-    rows.forEach(r=>{r.teorica=giacenza(r.articolo)});
-    DB.update('inventari',id,{righe:rows,stato:'Approvato',approvatoDa:Auth.user.username,approvatoIl:new Date().toISOString()});
-    toast('Inventario approvato e rettifiche registrate');refresh();
+    try{
+      const changed=await runTransaction(fs,async tx=>{
+        const lock=await tx.get(stockVersionRef()),current=await tx.get(doc(fs,'inventari',id));
+        if(current.data()?.stato!=='Aperto')return false;
+        const movements=await stockRows('movimenti');
+        for(const row of rows){
+          const balance=movements.filter(m=>m.articolo===row.articolo).reduce((sum,m)=>sum+(m.tipo==='Uscita'?-1:1)*Number(m.quantita),0);
+          const quantity=Math.round((Number(row.conta)-balance)*1000)/1000;
+          if(quantity&&!row.motivo)throw new Error('Dati cambiati, motivazione necessaria');
+          if(quantity){
+            const movement=doc(collection(fs,'movimenti'));
+            tx.set(movement,{id:movement.id,articolo:row.articolo,data:today(),tipo:'Rettifica',quantita:quantity,
+              fonte:'Rettifica inventario',note:row.motivo,creatoIl:new Date().toISOString(),creatoDa:Auth.user.username});
+          }
+          row.teorica=Number(row.conta);
+        }
+        tx.update(doc(fs,'inventari',id),{righe:rows,stato:'Approvato',approvatoDa:Auth.user.username,approvatoIl:new Date().toISOString()});
+        addStockVersion(tx,lock);return true;
+      });
+      toast(changed?'Inventario approvato e rettifiche registrate':'Inventario già aggiornato');refresh();
+    }catch(error){werr(error)}
   };
 }
 
@@ -847,33 +1118,39 @@ const genPw=()=>{const c='abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ2345678
 function renderUtenti(host){
   const l=DB.all('utenti').slice().sort((a,b)=>a.username.localeCompare(b.username));
   host.innerHTML=`<h2>Utenti e accessi</h2><div class="banner">Admin e coordinatore creano gli utenti assegnando nome utente, ruolo e una <b>password iniziale</b>. Al primo accesso l'utente deve sceglierne una propria.</div>
-   <div class="toolbar"><button class="btn" id="bn">+ Nuovo utente</button></div>
-   <div class="tablewrap"><table><thead><tr><th>Nome utente</th><th>Nome</th><th>Ruolo</th><th>Stato</th><th></th></tr></thead><tbody>${l.map(u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b></td><td>${esc((u.cognome+' '+u.nome).trim())}</td><td>${esc(ROLES[u.ruolo]?ROLES[u.ruolo].l:u.ruolo)}</td><td>${u.attivo?'<span class="badge ok">Attivo</span>':'<span class="badge bad">Disattivato</span>'}${u.mustChange?' <span class="badge warn">Deve cambiare password</span>':''}</td><td class="acts">${role()==='admin'||u.ruolo!=='admin'?'<button class="btn small ghost" data-e>Modifica</button><button class="btn small gold" data-r>Reimposta password</button>':''}</td></tr>`).join('')}</tbody></table></div>`;
-  $('#bn',host).onclick=()=>userForm();
+   <div class="toolbar">${role()==='parroco'?'':'<button class="btn" id="bn">+ Nuovo utente</button>'}</div>
+   <div class="tablewrap"><table><thead><tr><th>Nome utente</th><th>Nome</th><th>Ruolo</th><th>Stato</th><th></th></tr></thead><tbody>${l.map(u=>`<tr data-id="${u.id}"><td><b>${esc(u.username)}</b></td><td>${esc((u.cognome+' '+u.nome).trim())}</td><td>${esc(userRoles(u).map(r=>ROLES[r]?.l||r).join(', '))}</td><td>${u.attivo?'<span class="badge ok">Attivo</span>':'<span class="badge bad">Disattivato</span>'}${u.mustChange?' <span class="badge warn">Deve cambiare password</span>':''}</td><td class="acts">${isStaffAdmin()&&(role()==='admin'||u.ruolo!=='admin')?'<button class="btn small ghost" data-e>Modifica</button><button class="btn small gold" data-r>Reimposta password</button>':''}</td></tr>`).join('')}</tbody></table></div>`;
+  const addUser=$('#bn',host);if(addUser)addUser.onclick=()=>userForm();
   $('tbody',host).onclick=e=>{const t=e.target.closest('button');if(!t)return;const id=t.closest('tr').dataset.id;if(t.dataset.e!==undefined)userForm(id);else if(t.dataset.r!==undefined)resetPw(id)};
 }
 function roleOpts(allowed){return allowed.map(k=>`<option value="${k}">${esc(ROLES[k].l)}</option>`).join('')}
 function userForm(id){
   const old=id?DB.get('utenti',id):null;
   if(!isStaffAdmin()||(id&&!old)||(role()!=='admin'&&old?.ruolo==='admin'))return;
-  const allowed=Object.keys(ROLES).filter(r=>role()==='admin'||r!=='admin');
+  const allowed=Object.keys(ROLES).filter(r=>(role()==='admin'||r!=='admin')&&(r!=='respvol'||old?.ruolo==='respvol'));
   const fields=[F('username','Nome utente (es. mario.rossi) oppure email','text',{req:1}),F('nome','Nome','text'),F('cognome','Cognome','text'),F('telefono','Telefono per promemoria','tel',{req:!old}),F('email','Email per promemoria','email'),F('ruolo','Ruolo / livello di accesso','select',{o:allowed,req:1})];
-  if(!old)fields.push(F('password','Password iniziale (min. 8 caratteri)','text',{req:1}));else fields.push(F('attivo','Utente attivo','check'));
+  if(!old)fields.push(F('password','Password iniziale (min. 6 caratteri)','text',{req:1}));else fields.push(F('attivo','Utente attivo','check'));
   const ov=openForm({title:old?'Modifica utente':'Nuovo utente',fields,values:old?Object.assign({},old):{password:genPw(),ruolo:'volontario'},
     hook(form){
       const s=$('#f_ruolo',form);s.innerHTML='<option value="">—</option>'+roleOpts(allowed);s.value=old?old.ruolo:'volontario';
+      const extra=document.createElement('fieldset');
+      extra.innerHTML='<legend>Ruoli operativi aggiuntivi</legend>'+allowed.filter(r=>!['admin','coordinatore','parroco','respvol'].includes(r)).map(r=>`<label class="chk"><input type="checkbox" name="ruoliExtra" value="${r}"${userRoles(old).includes(r)&&old?.ruolo!==r?' checked':''}> ${esc(ROLES[r].l)}</label>`).join('');
+      s.parentElement.after(extra);
+      const sync=()=>{extra.hidden=['admin','coordinatore','parroco','respvol'].includes(s.value);$$('input',extra).forEach(i=>i.disabled=extra.hidden||i.value===s.value)};
+      s.onchange=sync;sync();
       if(old)$('#f_username',form).disabled=true;
       if(!old){const g=document.createElement('button');g.type='button';g.className='btn small ghost';g.textContent='Genera password casuale';g.onclick=()=>{$('#f_password',form).value=genPw()};$('#f_password',form).parentElement.appendChild(g)}
     },
     async onSave(o){
       if(!allowed.includes(o.ruolo))return'Ruolo non autorizzato.';
+      const ruoli=[o.ruolo,...$$('input[name=ruoliExtra]:checked',ov).filter(i=>!i.disabled).map(i=>i.value)];
       if((!old||o.telefono!==String(old.telefono||''))&&o.telefono&&!reminderLink('sms',o.telefono,'Promemoria'))
         return 'Inserisci un numero di telefono valido. Per i numeri esteri usa il prefisso internazionale.';
       if(old){
         if(old.id===Auth.user.id&&(!o.attivo||o.ruolo!==old.ruolo))return'Non puoi disattivare il tuo account o cambiare il tuo ruolo.';
         const admins=DB.all('utenti').filter(u=>u.attivo&&u.ruolo==='admin'&&u.id!==old.id).length;
         if(old.ruolo==='admin'&&!admins&&(!o.attivo||o.ruolo!=='admin'))return'Deve restare almeno un amministratore attivo.';
-        const patch={nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,attivo:o.attivo,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
+        const patch={nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,ruoli,attivo:o.attivo,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
         await setDoc(doc(fs,'utenti',old.id),patch,{merge:true});
         Object.assign(old,patch);
         Audit.log('modifica','utenti',old.id);
@@ -881,13 +1158,13 @@ function userForm(id){
         const u=o.username.trim().toLowerCase();
         if(!(u.includes('@')?/^[^\s@]+@[^\s@]+\.[^\s@]+$/:/^[a-z0-9._-]{3,40}$/).test(u))return'Nome utente non valido (3-40 caratteri: minuscole, numeri . _ -) oppure email non valida.';
         if(DB.all('utenti').some(x=>x.username===u))return'Nome utente già registrato.';
-        if(o.password.length<8)return'La password iniziale deve avere almeno 8 caratteri.';
+        if(o.password.length<6)return'La password iniziale deve avere almeno 6 caratteri.';
         const sec=initializeApp(firebaseConfig,'sec'+Date.now());
         const secondary=getAuth(sec);
         let cr;
         try{
           cr=await createUserWithEmailAndPassword(secondary,toEmail(u),o.password);
-          const profile={id:cr.user.uid,username:u,nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,attivo:true,mustChange:true,
+          const profile={id:cr.user.uid,username:u,nome:o.nome,cognome:o.cognome,telefono:o.telefono,email:o.email,ruolo:o.ruolo,ruoli,attivo:true,mustChange:true,
             creatoIl:new Date().toISOString(),creatoDa:Auth.user.username};
           try{await setDoc(doc(fs,'utenti',cr.user.uid),profile)}
           catch(error){
@@ -935,12 +1212,76 @@ function seedDemo(){
   DB.add('enti',{nome:'Servizi Sociali del Comune',area:'Sociale',referente:'Dott.ssa Neri'});
   DB.add('azioni',{decisione:'Definire criteri distribuzione mensile',responsabile:'Coordinatore',scadenza:addDays(today(),14),stato:'Aperta'});
 }
+async function checkAvailabilityCoverage(window){
+  const [approved,legacy]=await Promise.all([
+    getDocsFromServer(query(collection(fs,availabilityCollection),where('data','==',window.data))),
+    window.tipologia==='ascolto'?getDocsFromServer(query(collection(fs,'disponibilitaAscolto'),where('data','==',window.data))):Promise.resolve({docs:[]}),
+  ]);
+  const others=new Map(rowsFrom(legacy).map(row=>[row.id,{...row,volontario:row.operatore,tipologia:'ascolto',stato:availabilityApproved}]));
+  for(const row of rowsFrom(approved))others.set(row.id,row);
+  const matches=[...others.values()].filter(row=>row.id!==window.id&&row.tipologia===window.tipologia&&row.stato===availabilityApproved);
+  if(!matches.length)return 'accept';
+  return new Promise(resolve=>{
+    const ov=modal(`<h3>Copertura già presente</h3><p>${esc(fmt(window.data))} · ${esc(ROLES[window.tipologia]?.l||window.tipologia)}</p>
+      <ul>${matches.map(r=>`<li>${esc(label('utenti',r.volontario))} · ${esc(r.inizio)}–${esc(r.fine)}${r.inizio<window.fine&&window.inizio<r.fine?' · fascia sovrapposta':''}</li>`).join('')}</ul>
+      <div class="toolbar"><button class="btn ghost" data-edit-cover>Modifica</button><button class="btn" data-accept-cover>Accetta comunque</button></div>`);
+    function finish(answer){ov.remove();resolve(answer)}
+    $('[data-edit-cover]',ov).onclick=()=>finish('edit');
+    $('[data-accept-cover]',ov).onclick=()=>finish('accept');
+    const cancel=$('[data-c]',ov);cancel.textContent='Annulla';cancel.onclick=()=>finish('cancel');
+  });
+}
+
+function renderSettingsReadOnly(host){
+  const stock=DB.get('configCaritas','magazzino')||{};
+  host.innerHTML=`<h2>Impostazioni</h2><p>Durata appuntamento: ${esc(durationOf(DB.get('configCaritas','durataAgenda')?.minuti))} min</p>
+    <p>Riserva magazzino: ${esc(stock.riserva||0)}%</p><p>Generazione pacchi per operatori: ${stock.operatori?'abilitata':'disabilitata'}</p>`;
+}
+
+async function resetOperationalData(button){
+  if(role()!=='admin'||button.disabled)return;
+  const input=await UI.prompt('L’azzeramento cancella schede, appuntamenti, colloqui, disponibilità, movimenti, donazioni, eventi e altri dati operativi. Conserva account e impostazioni. Scrivi AZZERA per confermare.','',{title:'Reset iniziale',ok:'Continua',danger:true});
+  if(input!=='AZZERA')return;
+  button.disabled=true;
+  const status=document.createElement('p');status.setAttribute('role','status');button.after(status);
+  try{
+    status.textContent='Preparazione del backup…';
+    const collections=COLLS.filter(c=>!['utenti','configCaritas'].includes(c));
+    const snapshots=await Promise.all(collections.map(name=>getDocsFromServer(collection(fs,name))));
+    const [users,config]=await Promise.all([getDocsFromServer(collection(fs,'utenti')),getDocsFromServer(collection(fs,'configCaritas'))]);
+    const grantLists=await Promise.all(users.docs.flatMap(user=>['accessiSchede','accessiFollowup']
+      .map(name=>getDocsFromServer(collection(fs,name,user.id,'persone')))));
+    const packageData=Object.fromEntries(collections.map((name,i)=>[name,rowsFrom(snapshots[i])]));
+    packageData.utenti=rowsFrom(users);packageData.configCaritas=rowsFrom(config);
+    packageData.accessi=grantLists.flatMap(list=>list.docs.map(d=>({path:d.ref.path,...d.data()})));
+    download(`backup-prima-reset-${today()}.json`,JSON.stringify(packageData,null,2),'application/json');
+    const documents=[...snapshots,...grantLists].flatMap(list=>list.docs);
+    if(!await UI.confirm(`Confermi la cancellazione di ${documents.length} documenti operativi dopo aver scaricato il backup?`,{title:'Conferma reset iniziale',ok:'Azzera adesso',danger:true})){status.textContent='Reset annullato.';return}
+    let deleted=0;
+    for(let i=0;i<documents.length;i+=200){
+      const batch=writeBatch(fs);
+      const slice=documents.slice(i,i+200);
+      for(const document of slice)batch.delete(document.ref);
+      await batch.commit();
+      deleted+=slice.length;status.textContent=`Documenti eliminati ${deleted} di ${documents.length}`;
+    }
+    const residue=await Promise.all(collections.map(name=>getDocsFromServer(collection(fs,name))));
+    if(residue.some(list=>!list.empty)){status.textContent='Sono comparsi altri dati durante il reset. Ripeti il reset quando le postazioni sono chiuse.';return}
+    status.textContent='Reset completato. Account e impostazioni conservati.';
+    Audit.log('reset iniziale','impostazioni','',String(deleted)+' documenti eliminati');
+    toast('Reset iniziale completato');
+  }catch(error){status.textContent='Reset interrotto. Verifica gli elementi ancora presenti prima di ripetere.';werr(error)}
+  finally{button.disabled=false}
+}
+
 function renderImpostazioni(host){
   host.innerHTML=`<h2>Impostazioni e backup</h2>
    <div class="panel"><h3>Backup</h3><p>Scarica una copia completa dei dati (include anche gli account). Conservala in un posto sicuro.</p><button class="btn" id="bx">Scarica backup (JSON)</button>
    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><p>Ripristina da un backup (sostituisce tutti i dati attuali).</p><input type="file" id="bi" accept=".json,application/json"></div>
    <div class="panel"><h3>Dati di prova</h3><p>Inserisce alcune persone, beni e record di esempio per provare le funzioni. Da non usare con dati reali.</p><button class="btn gold" id="bd">Carica dati di esempio</button></div>
+   <div class="panel"><h3>Reset iniziale</h3><button class="btn danger" id="reset-operativo">Azzera dati operativi</button></div>
    <div class="panel"><h3>Dove sono salvati i dati</h3><p>I dati sono salvati online su Firebase e condivisi tra tutti i dispositivi autorizzati. Il backup JSON è una copia di sicurezza aggiuntiva.</p></div>`;
+  $('#reset-operativo',host).onclick=e=>resetOperationalData(e.currentTarget);
   $('#bx',host).onclick=()=>{download(`backup_caritas_${today()}.json`,JSON.stringify(DB.data,null,1),'application/json');Audit.log('backup','impostazioni')};
   $('#bi',host).onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=async()=>{try{const d=JSON.parse(r.result);if(!d.utenti||!d.utenti.length)throw 0;if(!await UI.confirm('Tutti i dati attuali verranno sostituiti con quelli del backup.',{title:'Ripristinare il backup?',ok:'Ripristina',danger:true}))return;DB.importAll(d);refresh();UI.ok('Il backup è stato ripristinato.')}catch(x){UI.err('Il file selezionato non è un backup valido.',{title:'File non valido'})}};r.readAsText(f)};
   $('#bd',host).onclick=()=>{UI.confirm('Verranno inseriti nel database alcuni dati finti di prova. Non usarlo con i dati reali.',{title:'Aggiungere i dati di esempio?',ok:'Aggiungi'}).then(y=>{if(y){seedDemo();toast('Dati di esempio caricati')}})};
@@ -964,14 +1305,14 @@ function showLogin(){
 function showChangePw(forced){
   $('#app').innerHTML=`<div class="loginwrap"><form class="card" id="cf" autocomplete="off">${logoTag('logo')}<h1>${forced?'Scegli la tua password':'Cambia password'}</h1><div class="sub">${forced?'È il primo accesso (o la password è stata reimpostata): scegli una password personale.':'Inserisci la password attuale e quella nuova.'}</div>
    <div class="row"><label>Password attuale</label><input id="p0" type="password" autocomplete="current-password" required></div>
-   <div class="row"><label>Nuova password (min. 8 caratteri)</label><input id="p1" type="password" autocomplete="new-password" required></div>
+   <div class="row"><label>Nuova password (min. 6 caratteri)</label><input id="p1" type="password" autocomplete="new-password" required></div>
    <div class="row"><label>Ripeti nuova password</label><input id="p2" type="password" autocomplete="new-password" required></div>
    <div class="err" id="e"></div><button class="btn" style="width:100%">Salva password</button>${forced?'':'<button type="button" class="btn ghost" id="cc" style="width:100%;margin-top:8px">Annulla</button>'}</form></div>`;
   const cc=$('#cc');if(cc)cc.onclick=()=>boot();
   $('#cf').onsubmit=async e=>{
     e.preventDefault();const u=Auth.user,err=$('#e');
     try{await reauthenticateWithCredential(fbAuth.currentUser,EmailAuthProvider.credential(fbAuth.currentUser.email,$('#p0').value))}catch(x){err.textContent='La password attuale non è corretta.';return}
-    const n=$('#p1').value;if(n.length<8){err.textContent='La nuova password deve avere almeno 8 caratteri.';return}
+    const n=$('#p1').value;if(n.length<6){err.textContent='La nuova password deve avere almeno 6 caratteri.';return}
     if(n!==$('#p2').value){err.textContent='Le due password non coincidono.';return}
     if(n===$('#p0').value){err.textContent='La nuova password deve essere diversa da quella attuale.';return}
     try{await updatePassword(fbAuth.currentUser,n)}catch(x){err.textContent='Impossibile aggiornare la password ('+x.code+')';return}DB.update('utenti',u.id,{mustChange:false});Audit.log('cambio password','utenti',u.id);Auth.user=DB.get('utenti',u.id);toast('Password aggiornata');boot();
@@ -981,9 +1322,18 @@ function boot(){
   if(!Auth.user)return showLogin();
   if(Auth.user.mustChange)return showChangePw(true);
   if(!can(state.mod))state.mod=front()?'persone':'dashboard';
-  const r=Auth.user.ruolo;
-  $('#app').innerHTML=`<header class="top"><button id="burger" aria-label="Menu">☰</button>${logoTag('hlogo')}<div class="tl">App Caritas<small>San Giovanni Apostolo</small></div><div class="sp"></div><div class="who"><b>${esc((Auth.user.nome+' '+Auth.user.cognome).trim()||Auth.user.username)}</b><span><br>${esc(ROLES[r].l)}</span></div><button class="btn small" id="bpw">Password</button><button class="btn small" id="bout">Esci</button></header>
+  const r=role();
+  $('#app').innerHTML=`<header class="top"><button id="burger" aria-label="Menu">☰</button>${logoTag('hlogo')}<div class="tl">App Caritas<small>San Giovanni Apostolo</small></div><div class="sp"></div><div class="who"><b>${esc((Auth.user.nome+' '+Auth.user.cognome).trim()||Auth.user.username)}</b><span><br>${esc(ROLES[r].l)}</span></div>${userRoles(Auth.user).length>1?`<select id="active-role" aria-label="Ruolo attivo">${userRoles(Auth.user).map(r=>`<option value="${esc(r)}"${r===role()?' selected':''}>${esc(ROLES[r]?.l||r)}</option>`).join('')}</select>`:''}<button class="btn small" id="bpw">Password</button><button class="btn small" id="bout">Esci</button></header>
    <div class="layout"><nav class="side" id="nav"></nav><main id="main"></main></div>`;
+  const switcher=$('#active-role');
+  if(switcher)switcher.onchange=async()=>{
+    if(!userRoles(Auth.user).includes(switcher.value))return;
+    activeRole=switcher.value;
+    sessionStorage.setItem('caritas-role:'+Auth.user.id,activeRole);
+    state.mod='dashboard';
+    DB.stop();
+    await DB.start();boot();
+  };
   $('#burger').onclick=()=>$('#nav').classList.toggle('open');
   $('#bout').onclick=async()=>{try{await Auth.logout()}catch(e){werr(e)}};
   $('#bpw').onclick=()=>showChangePw(false);
@@ -1008,7 +1358,7 @@ function refresh(){
   if(m.id==='inventario')return renderInventario(main);
   if(m.id==='utenti')return renderUtenti(main);
   if(m.id==='audit')return renderAudit(main);
-  if(m.id==='impostazioni'){renderImpostazioni(main);adminAgenda(main);adminReminders(main);return adminCommunications(main)}
+  if(m.id==='impostazioni'){if(role()==='parroco')return renderSettingsReadOnly(main);renderImpostazioni(main);adminAgenda(main);adminReminders(main);return adminCommunications(main)}
   if(m.id==='calendario')return renderCalendar(main);
   if(m.id==='calendarioOperatori')return renderCalendar(main,true);
   if(m.id==='disponibilita')return renderAvailability(main);
@@ -1016,13 +1366,15 @@ function refresh(){
   const directory=m.id==='volontari'&&['ascolto','frontoffice'].includes(role());
   const secs=directory?['volontari']:m.secs;const cur=secs.includes(state.sec[m.id])?state.sec[m.id]:secs[0];
   main.innerHTML=`<h2>${esc(m.l)}</h2><div id="alerts"></div>${secs.length>1?`<div class="tabs">${secs.map(s=>`<button data-s="${s}" class="${s===cur?'on':''}">${esc(SEC_LABEL[s])}</button>`).join('')}</div>`:''}<div id="sec"></div>`;
-  if(m.id==='magazzino'){const a=magAlerts();if(a.sotto.length||a.scad.length)$('#alerts',main).innerHTML=`<div class="banner">⚠ ${a.sotto.length?a.sotto.length+' bene/i sottoscorta. ':''}${a.scad.length?a.scad.length+' lotto/i in scadenza entro 30 giorni (o già scaduti).':''}</div>`}
+  if(m.id==='magazzino'&&isStaffAdmin()){const settings=document.createElement('button');settings.className='btn ghost';settings.textContent='Impostazioni magazzino';settings.onclick=openStockSettings;$('#alerts',main).append(settings)}
+  if(m.id==='magazzino'){const a=magAlerts();if(a.sotto.length||a.scad.length)$('#alerts',main).insertAdjacentHTML('beforeend',`<div class="banner">⚠ ${a.sotto.length?a.sotto.length+' bene/i sottoscorta. ':''}${a.scad.length?a.scad.length+' lotto/i in scadenza entro 30 giorni (o già scaduti).':''}</div>`)}
   $$('.tabs button',main).forEach(b=>b.onclick=()=>{state.sec[m.id]=b.dataset.s;refresh()});
   renderSection($('#sec',main),cur,!!m.ro||directory||role()==='parroco');
 }
 const sheetFields=sheetGroups.flatMap(([group,fields])=>fields.map(([key,label,type,options])=>
   F(key,label,type,{group,o:options,req:['nome','cognome','primoContatto'].includes(key)})));
 const front=()=>role()==='frontoffice';
+const canManageIntake=()=>['admin','coordinatore','frontoffice','ascolto'].includes(role());
 const sheetValue=(value,type)=>type==='check'?(value?'Sì':'No'):(type==='date'?fmt(value):value) ?? '';
 const fullSheet=p=>({...p,...DB.get('schedeAssistiti',p.id)});
 const sheetSummary=p=>sheetGroups.map(([group,fields])=>`<section class="panel"><h4>${esc(group)}</h4><dl class="grid">${fields.map(([key,label,type])=>{
@@ -1033,32 +1385,128 @@ const sheetsCounter=()=>doc(fs,'configCaritas','progressivoSchede');
 const agendaLock=()=>doc(fs,'configCaritas','versioneAgenda');
 const durationRef=()=>doc(fs,'configCaritas','durataAgenda');
 const rowsFrom=s=>s.docs.map(d=>({...d.data(),id:d.id}));
-const operators=()=>DB.all('utenti').filter(u=>u.attivo&&u.ruolo==='ascolto');
+const operators=()=>DB.all('utenti').filter(u=>u.attivo&&userRoles(u).includes('ascolto'));
 const durationOf=value=>Number.isInteger(value)&&value>=5&&value<=240?value:30;
 const min=(op)=>op.slice(0,5);
 
+const intakeExtras=[
+  F('minori15a17','Minori conviventi tra 15 e 17 anni','number',{group:'Composizione del nucleo'}),
+  F('paccoBambini','Presenza bambini','check',{group:'Prestazione assistenziale'}),
+  F('paccoSpeciale','Esigenza particolare','check',{group:'Prestazione assistenziale'}),
+  F('capacitaTalenti','Capacità e talenti','textarea',{group:'Note per il Centro Ascolto'}),
+  F('emailPromemoria','Email per promemoria','email',{group:'Recapiti per appuntamenti'}),
+];
+const personStatus=p=>p?.statoAnagrafica||'attivo';
+const personStatusLabels={attivo:'Attivo',disattivato:'Disattivato',eliminato:'Eliminato'};
+const isActivePerson=p=>Boolean(p)&&personStatus(p)==='attivo';
+const contactRef=id=>doc(fs,'recapitiAssistiti',id);
+const contactEntry=(person,email)=>({nome:person.nome,cognome:person.cognome,telefono:person.telefono||'',email:email||'',attivo:isActivePerson(person)});
+
+function intakeFormOptions(form,old){
+  const field=key=>$('#f_'+key,form);
+  const fiscal=field('codiceFiscale');
+  let automatic='';
+  fiscal.maxLength=16;
+  const note=document.createElement('small');
+  fiscal.after(note);
+  function compute(){
+    if(fiscal.value&&fiscal.value!==automatic)return;
+    const [year,month,day]=field('dataNascita').value.split('-').map(Number);
+    const birthplace=field('luogoNascita').value.trim();
+    const [city,province]=birthplace.split(/\s*\(\s*|\s*\)\s*/);
+    if(!year||!field('nome').value.trim()||!field('cognome').value.trim()||!field('sesso').value||!city)return;
+    try{
+      automatic=globalThis.CodiceFiscale.compute({name:field('nome').value.trim(),surname:field('cognome').value.trim(),
+        gender:field('sesso').value,day,month,year,birthplace:city,birthplaceProvincia:province});
+      fiscal.value=automatic;note.textContent='';
+    }catch{note.textContent='Verifica il luogo di nascita o inserisci il codice fiscale manualmente.'}
+  }
+  for(const key of ['nome','cognome','sesso','dataNascita','luogoNascita'])field(key).addEventListener('change',compute);
+  const managed=new Set(['paccoBambini','paccoSpeciale'].filter(k=>old?.[k]===undefined));
+  for(const key of ['paccoBambini','paccoSpeciale'])field(key).onchange=()=>managed.delete(key);
+  function packageFlags(){
+    const enabled=field('paccoAlimentare').checked;
+    for(const key of ['paccoBambini','paccoSpeciale'])field(key).parentElement.hidden=!enabled;
+    if(managed.has('paccoBambini'))field('paccoBambini').checked=enabled&&(+field('figliMin15').value>0||+field('famMin15').value>0||+field('minori15a17').value>0);
+    if(managed.has('paccoSpeciale'))field('paccoSpeciale').checked=enabled&&+field('nucleo').value>=5;
+  }
+  for(const key of ['paccoAlimentare','figliMin15','famMin15','minori15a17','nucleo'])field(key).addEventListener('change',packageFlags);
+  packageFlags();
+}
+
+async function changePersonStatus(id,status){
+  if(!canManageIntake())return;
+  const person=DB.get('persone',id);
+  if(!person||personStatus(person)===status)return;
+  const verb={attivo:'Riattivare',disattivato:'Disattivare',eliminato:'Eliminare'}[status];
+  if(!await UI.confirm(`Scheda ${person.codiceScheda||id}. La scheda è recuperabile con lo stesso numero.`,{title:verb+' la persona?',ok:verb,danger:status==='eliminato'}))return;
+  try{
+    await runTransaction(fs,async tx=>{
+      const ref=doc(fs,'persone',id);
+      const current=(await tx.get(ref)).data();
+      const contact=(await tx.get(contactRef(id))).data();
+      if(!current||personStatus(current)!==personStatus(person))throw new Error('Dati aggiornati');
+      const patch={statoAnagrafica:status,modificatoIl:new Date().toISOString(),modificatoDa:Auth.user.username};
+      tx.update(ref,patch);
+      tx.set(contactRef(id),contactEntry({...current,...patch},contact?.email||fullSheet(person).emailPromemoria));
+    });
+    person.statoAnagrafica=status;Audit.log('stato anagrafica','persone',id,status);refresh();toast('Stato anagrafico aggiornato');
+  }catch(error){werr(error)}
+}
+
+function interviewHistory(form,personId){
+  if(role()!=='ascolto')return;
+  const history=document.createElement('aside');
+  history.className='panel interview-history';
+  const inner=$('.grid',form);
+  const layout=document.createElement('div');
+  layout.className='interview-layout';
+  inner.before(layout);layout.append(inner,history);
+  function draw(){
+    const id=personId||$('#f_persona',form)?.value;
+    const person=DB.get('persone',id);
+    const sheet=person?fullSheet(person):{};
+    const rows=DB.all('colloqui').filter(row=>row.persona===id).sort((a,b)=>b.data.localeCompare(a.data));
+    history.innerHTML=`<h3>Storico colloqui</h3>${person?`<p><b>Capacità e talenti</b> ${esc(sheet.capacitaTalenti||'—')}</p>
+      ${person.paccoAlimentare?`<p>Pacco alimentare${person.paccoBambini?' · Presenza bambini':''}${person.paccoSpeciale?' · Esigenza particolare':''}</p>`:''}
+      <button type="button" class="btn ghost small" data-history-sheet>Apri scheda</button>
+      ${rows.map(row=>`<section class="panel"><b>${esc(fmt(row.data))} · ${esc(label('utenti',row.operatore))}</b>
+      <p>${esc([row.esito,row.bisogni,row.valutazione,row.prossimo].filter(Boolean).join(' · '))}</p></section>`).join('')||'<p>Nessun colloquio precedente.</p>'}`:'<p>Seleziona la persona per vedere lo storico.</p>'}`;
+    const button=$('[data-history-sheet]',history);
+    if(button)button.onclick=()=>openIntakeDetails(id);
+  }
+  $('#f_persona',form)?.addEventListener('change',draw);draw();
+}
+
 function openIntake(id,onSaved){
-  if(!['admin','coordinatore','frontoffice'].includes(role()))return;
+  if(!canManageIntake())return;
   const base=id?DB.get('persone',id):null;
   if(id&&!base)return;
   const old=base?fullSheet(base):null;
-  openForm({title:old?'Modifica scheda persona':'Nuova persona',fields:[...sheetFields,F('emailPromemoria','Email per promemoria','email',{group:'Recapiti per appuntamenti'})],wide:true,
+  openForm({title:old?'Modifica scheda persona':'Nuova persona',fields:[...sheetFields,...intakeExtras],wide:true,
+    hook:form=>intakeFormOptions(form,old),
     values:old||{primoContatto:romeNow().slice(0,10),operatoreCaritas:([Auth.user.nome,Auth.user.cognome].filter(Boolean).join(' ')||Auth.user.username),nucleo:1},
     onSave:async values=>{
-      if(sheetFields.some(f=>f.t==='number'&&values[f.k]!==''&&(!Number.isInteger(values[f.k])||values[f.k]<0)))return 'Inserisci quantità intere maggiori o uguali a zero.';
+      values.codiceFiscale=values.codiceFiscale.toUpperCase();
+      if(!/^[A-Z0-9]{16}$/.test(values.codiceFiscale))return 'Il codice fiscale deve contenere 16 caratteri alfanumerici.';
+      if(![values.ciNumero,values.passNumero,values.docEstNumero].some(Boolean))return 'Inserisci almeno un numero di carta d’identità, passaporto o documento straniero.';
+      if([...sheetFields,...intakeExtras].some(f=>f.t==='number'&&values[f.k]!==''&&(!Number.isInteger(values[f.k])||values[f.k]<0)))return 'Inserisci quantità intere maggiori o uguali a zero.';
       const problem=await S.persone.before(values,old);
       if(problem)return problem;
       const ref=old?doc(fs,'persone',old.id):doc(collection(fs,'persone'));
       const detailRef=doc(fs,'schedeAssistiti',ref.id);
-      const {nome,cognome,dataNascita,telefono,nucleo,...details}=values;
-      const basic={nome,cognome,dataNascita,telefono,nucleo};
+      const {nome,cognome,dataNascita,telefono,nucleo,paccoAlimentare,paccoBambini,paccoSpeciale,...details}=values;
+      const basic={nome,cognome,dataNascita,telefono,nucleo,paccoAlimentare,
+        paccoBambini:paccoAlimentare&&paccoBambini,paccoSpeciale:paccoAlimentare&&paccoSpeciale};
+      details.paccoAlimentare=paccoAlimentare;
       const stamp=new Date().toISOString();
       let record;
       if(old){
         const patch={...basic,modificatoIl:stamp,modificatoDa:Auth.user.username};
         const batch=writeBatch(fs);
         batch.update(ref,patch);
-        batch.set(detailRef,details);
+        batch.set(detailRef,details,{merge:true});
+        batch.set(contactRef(ref.id),contactEntry({...base,...patch},details.emailPromemoria));
         await batch.commit();
         record={...base,...patch};
       }else{
@@ -1070,9 +1518,10 @@ function openIntake(id,onSaved){
             return /^\d+$/.test(code)&&Number.isSafeInteger(Number(code))?Math.max(max,Number(code)):max;
           },Number(counter.data()?.ultimo||0));
           const code=highest+1;
-          const person={...basic,id:ref.id,codiceScheda:String(code).padStart(5,'0'),statoPratica:'Programmato',percorso:'',creatoIl:stamp,creatoDa:Auth.user.username};
+          const person={...basic,id:ref.id,statoAnagrafica:'attivo',codiceScheda:String(code).padStart(5,'0'),statoPratica:'Programmato',percorso:'',creatoIl:stamp,creatoDa:Auth.user.username};
           tx.set(ref,person);
           tx.set(detailRef,details);
+          tx.set(contactRef(ref.id),contactEntry(person,details.emailPromemoria));
           tx.set(sheetsCounter(),{ultimo:code});
           return person;
         });
@@ -1096,18 +1545,15 @@ function openIntake(id,onSaved){
 function openIntakeDetails(id,appointmentId){
   const base=DB.get('persone',id);
   if(!base)return;
-  const limited=role()==='ascolto';
-  const appointment=limited?DB.get('appuntamenti',appointmentId):null;
-  if(limited&&(!appointment||appointment.persona!==id||appointment.operatore!==Auth.user.id||appointment.stato==='Annullato')){
-    toast('Apri la scheda da un appuntamento assegnato a te.');return;
-  }
-  const p=limited?base:fullSheet(base);
+  const p=fullSheet(base);
   const ov=modal(`<h3>${esc(p.nome)} ${esc(p.cognome)}</h3><p>Codice scheda ${esc(p.codiceScheda||'—')}</p>
-    <div class="toolbar">${can('persone')?'<button class="btn" data-edit>Modifica</button>':''}
-    ${limited?'':'<button class="btn ghost" data-pdf>Anteprima PDF</button>'}
-    ${can('agenda')?'<button class="btn ghost" data-book>Nuovo appuntamento</button>':''}</div>
+    <div class="toolbar">${canManageIntake()?'<button class="btn" data-edit>Modifica</button>':''}
+    <button class="btn ghost" data-pdf>Anteprima PDF</button>
+    ${canManageIntake()&&isActivePerson(p)?'<button class="btn ghost" data-book>Nuovo appuntamento</button>':''}</div>
     ${['admin','coordinatore','ascolto'].includes(role())?`<div class="toolbar">${fieldHTML(F('faseScheda','Percorso','select',{o:OPT.percorso}),p.percorso)}</div>`:''}
-    ${limited?'<div data-assigned-sheet role="status">Caricamento scheda del Front Office…</div>':sheetSummary(p)}`,true);
+    ${p.paccoAlimentare?`<p><b>Pacco alimentare</b>${p.paccoBambini?' · Presenza bambini':''}${p.paccoSpeciale?' · Esigenza particolare':''}</p>`:''}
+    ${p.capacitaTalenti?`<p><b>Capacità e talenti</b> ${esc(p.capacitaTalenti)}</p>`:''}
+    ${sheetSummary(p)}`,true);
   const edit=$('[data-edit]',ov);
   if(edit)edit.onclick=()=>{ov.remove();openIntake(id)};
   const pdf=$('[data-pdf]',ov);
@@ -1119,26 +1565,7 @@ function openIntakeDetails(id,appointmentId){
   };
   const book=$('[data-book]',ov);
   if(book)book.onclick=()=>{ov.remove();openScheduler({persona:id},null,()=>openIntakeDetails(id,appointmentId));};
-  if(limited)loadAssignedIntake(ov,p,appointmentId,Auth.user.id);
-}
 
-async function loadAssignedIntake(ov,base,appointmentId,operator){
-  const host=$('[data-assigned-sheet]',ov);
-  try{
-    await setDoc(doc(fs,'accessiSchede',operator,'persone',base.id),{appuntamento:appointmentId});
-    const result=await getDocFromServer(doc(fs,'schedeAssistiti',base.id));
-    if(!ov.isConnected||Auth.user?.id!==operator||role()!=='ascolto')return;
-    host.removeAttribute('role');
-    const sheet={...base,...result.data()};
-    host.innerHTML=(result.exists()?'':'<p>Questa persona ha solo i dati anagrafici di base.</p>')+
-      sheetSummary(sheet)+(sheet.emailPromemoria?`<p><b>Email per promemoria:</b> ${esc(sheet.emailPromemoria)}</p>`:'');
-  }catch(error){
-    const retry=document.createElement('button');
-    retry.className='btn ghost';retry.textContent='Riprova';
-    host.textContent=error.code==='permission-denied'?'Scheda non disponibile per questo appuntamento. ':'Scheda non caricata. ';
-    retry.onclick=()=>{host.textContent='Caricamento scheda del Front Office…';loadAssignedIntake(ov,base,appointmentId,operator)};
-    host.append(retry);
-  }
 }
 
 async function showIntakePdf(p){
@@ -1182,10 +1609,10 @@ async function scheduleInput(tx){
   const [windows,appointments,users]=await Promise.all([
     getDocsFromServer(query(collection(fs,'disponibilitaAscolto'),where('data','>=',start))),
     getDocsFromServer(query(collection(fs,'appuntamenti'),where('data','>=',start))),
-    getDocsFromServer(query(collection(fs,'utenti'),where('ruolo','==','ascolto'))),
+    getDocsFromServer(collection(fs,'utenti')),
   ]);
   return {windows:rowsFrom(windows),appointments:rowsFrom(appointments),
-    operators:rowsFrom(users).filter(u=>u.attivo&&u.ruolo==='ascolto').map(u=>u.id),
+    operators:rowsFrom(users).filter(u=>u.attivo&&userRoles(u).includes('ascolto')).map(u=>u.id),
     duration:durationOf(settings.data()?.minuti)};
 }
 async function updateAgendaRecord(id,patch,guard){
@@ -1269,12 +1696,12 @@ function openScheduler(prefill={},after,onCancel,afterReminder){
       const result=await runTransaction(fs,async tx=>{
         const lock=await tx.get(agendaLock());
         const personDoc=await tx.get(doc(fs,'persone',selected));
-        if(!personDoc.exists())throw new Error('persona-assente');
+        if(!personDoc.exists()||!isActivePerson(personDoc.data()))throw new Error('persona-assente');
         const input=await scheduleInput(tx);
         const next=firstSlot({...input,operator:preferred,person:selected});
         if(!sameSlot(next,offered))return {changed:true,next};
         const {key,...data}=next;
-        const rec={...data,id:ref.id,persona:selected,tipo:prefill.tipo||'Ordinario',stato:'Programmato',creatoDa:Auth.user.username,creatoIl:new Date().toISOString()};
+        const rec={...data,id:ref.id,persona:selected,promemoria:'Da inviare',tipo:prefill.tipo||'Ordinario',stato:'Programmato',creatoDa:Auth.user.username,creatoIl:new Date().toISOString()};
         tx.set(ref,rec);
         tx.set(calendarPublicRef(ref.id),calendarPublicEntry(rec));
         tx.set(agendaLock(),{revisione:(lock.data()?.revisione||0)+1});
@@ -1315,10 +1742,12 @@ function renderAgenda(host){
     ${front()&&!filter?'<p>Seleziona una persona per vedere i suoi appuntamenti.</p>':`<div class="tablewrap"><table><thead><tr><th>Persona</th><th>Data e ora</th><th>Operatore</th><th>Stato</th><th>Azioni</th></tr></thead><tbody>
     ${entries.map(a=>`<tr><td>${esc(label('persone',a.persona))}</td><td>${esc(fmt(a.data))} ${esc(a.ora)}</td><td>${esc(a.volontario?label('volontari',a.volontario):label('utenti',a.operatore))}${a.categoria?` · ${esc(a.categoria)}`:''}</td><td>${esc(a.stato)}</td>
     <td class="acts">${listening?`<button class="btn small ghost" data-manage="${esc(a.id)}">Gestisci</button>`:`<button class="btn small ghost" data-edit-agenda="${esc(a.id)}">Modifica</button>
+    ${a.stato!=='Annullato'?`<button class="btn small ghost" data-remind-agenda="${esc(a.id)}">${a.promemoria==='Da inviare'?'Promemoria da inviare':'Promemoria'}</button>`:''}
     ${appointmentPending(a)?`<button class="btn small danger" data-cancel-agenda="${esc(a.id)}">Annulla</button>`:''}`}</td></tr>`).join('')||'<tr><td colspan="5">Nessun appuntamento</td></tr>'}</tbody></table></div>`}`;
   $('[data-add]',host).onclick=()=>openScheduler({persona:filter||undefined});
   $('#f_agendaFiltro',host).onchange=e=>{state.agendaPersona=e.target.value;renderAgenda(host)};
   $$('[data-manage]',host).forEach(b=>b.onclick=()=>openListeningAppointment(b.dataset.manage));
+  $$('[data-remind-agenda]',host).forEach(b=>b.onclick=()=>openReminder(DB.get('appuntamenti',b.dataset.remindAgenda)));
   $$('[data-edit-agenda]',host).forEach(b=>b.onclick=()=>openRecord('appuntamenti',b.dataset.editAgenda,null,a=>{state.agendaPersona=a.persona}));
   $$('[data-cancel-agenda]',host).forEach(b=>b.onclick=async()=>{
     b.disabled=true;
@@ -1352,22 +1781,22 @@ function openListeningAppointment(id){
     <p>${esc(fmt(a.data))} · ${esc(a.ora||'Ora da definire')} · ${esc(a.stato||'')}</p>
     ${appointmentContactDate(a)}
     ${a.categoria?`<p>${esc(a.categoria)} · ${esc(a.oggetto)}${a.volontario?` · ${esc(label('volontari',a.volontario))}`:''}</p>`:''}
-    <div class="toolbar">${a.stato!=='Annullato'?'<button class="btn ghost" data-intake>Scheda compilata</button>':''}
+    <div class="toolbar">${a.stato!=='Annullato'?'<button class="btn ghost" data-intake>Scheda info</button>':''}
     <button class="btn ghost" data-edit-meeting>Modifica appuntamento</button>
     ${appointmentPending(a)?'<button class="btn danger" data-cancel-meeting>Annulla appuntamento</button>':''}
-    ${interviewRecord?'<button class="btn ghost" data-edit-interview>Modifica colloquio</button><button class="btn danger" data-delete-interview>Elimina colloquio</button>':''}
+    ${a.stato!=='Annullato'?'<button class="btn ghost" data-meeting-reminder>Promemoria</button>':''}
+    ${a.promemoria==='Da inviare'?'<strong>Promemoria da inviare</strong>':''}
+
     ${!interviewRecord&&!a.followup&&['Programmato','Confermato','Effettuato'].includes(a.stato)?'<button class="btn ghost" data-interview>Registra colloquio</button>':''}
     ${canVerify?'<button class="btn" data-verify-followup>Conferma esito follow-up</button>':''}
-    ${appointmentPending(a)?'<button class="btn" data-outcome="Effettuato">Segna effettuato</button><button class="btn ghost" data-outcome="Mancata presentazione">Mancata presentazione</button>':''}</div>`,true);
+    ${appointmentPending(a)?`${a.followup?'<button class="btn" data-outcome="Effettuato">Segna effettuato</button>':''}<button class="btn ghost" data-outcome="Mancata presentazione">Mancata presentazione</button>`:''}</div>`,true);
   const intake=$('[data-intake]',ov);
   if(intake)intake.onclick=()=>{ov.remove();openIntakeDetails(a.persona,id)};
   const back=()=>openListeningAppointment(id);
+  const reminder=$('[data-meeting-reminder]',ov);if(reminder)reminder.onclick=()=>{ov.remove();openReminder(a,back,'Torna all’appuntamento')};
   $('[data-edit-meeting]',ov).onclick=()=>{ov.remove();openRecord('appuntamenti',id,null,back)};
   const cancel=$('[data-cancel-meeting]',ov);
   if(cancel)cancel.onclick=async()=>{cancel.disabled=true;try{await cancelAppointment(id,()=>{ov.remove();back()})}finally{cancel.disabled=false}};
-  const edit=$('[data-edit-interview]',ov),remove=$('[data-delete-interview]',ov);
-  if(edit)edit.onclick=()=>{ov.remove();openRecord('colloqui',interviewRecord.id,null,back)};
-  if(remove)remove.onclick=async()=>{remove.disabled=true;try{await deleteInterview(interviewRecord.id,()=>{ov.remove();back()})}finally{remove.disabled=false}};
   const interview=$('[data-interview]',ov);
   if(interview)interview.onclick=()=>{ov.remove();openRecord('colloqui',null,{persona:a.persona,data:a.data,operatore:Auth.user.id,appuntamentoOrigine:id},back)};
   const verify=$('[data-verify-followup]',ov);
@@ -1417,9 +1846,9 @@ function availabilityRows(){
   const mine=Auth.user.id;
   const records=DB.all(availabilityCollection);
   const known=new Set(records.map(w=>w.id));
-  const legacy=DB.all('disponibilitaAscolto').filter(w=>!known.has(w.id)&&(isStaffAdmin()||w.operatore===mine))
+  const legacy=DB.all('disponibilitaAscolto').filter(w=>!known.has(w.id)&&(isStaffAdmin()||role()==='parroco'||w.operatore===mine))
     .map(w=>({...w,volontario:w.operatore,tipologia:'ascolto',stato:availabilityApproved,legacy:true}));
-  return [...records,...legacy].filter(w=>isStaffAdmin()||w.volontario===mine);
+  return [...records,...legacy].filter(w=>isStaffAdmin()||role()==='parroco'||w.volontario===mine);
 }
 
 async function saveAvailability(id,value,{legacy=false,expected,create=false}={}){
@@ -1453,29 +1882,30 @@ async function saveAvailability(id,value,{legacy=false,expected,create=false}={}
 }
 
 function renderAvailability(host){
-  const manager=isStaffAdmin();
-  const type=manager?(state.availabilityType||''):'';
+  const manager=isStaffAdmin(),readOnly=role()==='parroco';
+  const type=(manager||readOnly)?(state.availabilityType||''):'';
   const status=state.availabilityStatus||'';
   const entries=availabilityRows().filter(w=>(!type||w.tipologia===type)&&(!status||w.stato===status))
     .sort((a,b)=>(a.data+a.inizio).localeCompare(b.data+b.inizio));
   const roles=Object.entries(ROLES);
-  host.innerHTML=`<h2>${manager?'Disponibilità volontari':'Le mie disponibilità'}</h2>
-    <div class="toolbar"><button class="btn" data-add-availability>Aggiungi disponibilità</button>
-    ${manager?`<div><label for="availability-type">Tipologia</label><select id="availability-type"><option value="">Tutte</option>
+  host.innerHTML=`<h2>${manager||readOnly?'Disponibilità volontari':'Le mie disponibilità'}</h2>
+    <div class="toolbar">${readOnly?'':'<button class="btn" data-add-availability>Aggiungi disponibilità</button>'}
+    ${manager||readOnly?`<div><label for="availability-type">Tipologia</label><select id="availability-type"><option value="">Tutte</option>
       ${roles.map(([id,r])=>`<option value="${id}"${type===id?' selected':''}>${esc(r.l)}</option>`).join('')}</select></div>`:''}
     <div><label for="availability-status">Stato</label><select id="availability-status"><option value="">Tutti</option>
       ${[availabilityPending,availabilityApproved,availabilityRejected].map(s=>`<option${status===s?' selected':''}>${s}</option>`).join('')}</select></div></div>
-    ${manager?'':'<p>Le fasce che proponi diventano disponibili dopo la conferma dell’amministratore o del coordinatore.</p>'}
-    <div class="tablewrap"><table><thead><tr>${manager?'<th>Volontario</th><th>Tipologia</th>':''}<th>Data</th><th>Orario</th><th>Stato</th><th>Azioni</th></tr></thead><tbody>
+    ${manager||readOnly?'':'<p>Le fasce che proponi diventano disponibili dopo la conferma dell’amministratore o del coordinatore.</p>'}
+    <div class="tablewrap"><table><thead><tr>${manager||readOnly?'<th>Volontario</th><th>Tipologia</th>':''}<th>Data</th><th>Orario</th><th>Stato</th><th>Azioni</th></tr></thead><tbody>
     ${entries.map(w=>`<tr data-window="${esc(w.id)}">
-      ${manager?`<td>${esc(label('utenti',w.volontario))}</td><td>${esc(ROLES[w.tipologia]?.l||w.tipologia)}</td>`:''}
+      ${manager||readOnly?`<td>${esc(label('utenti',w.volontario))}</td><td>${esc(ROLES[w.tipologia]?.l||w.tipologia)}</td>`:''}
       <td>${esc(fmt(w.data))}</td><td>${esc(w.inizio)}–${esc(w.fine)}</td><td><span class="badge ${w.stato===availabilityPending?'warn':w.stato===availabilityApproved?'ok':'bad'}">${esc(w.stato===availabilityPending?'Da validare':w.stato)}</span></td>
       <td class="acts">${manager&&w.stato===availabilityPending?'<button class="btn small" data-review-window="Confermata">Conferma</button> <button class="btn small ghost" data-review-window="Rifiutata">Rifiuta</button> ':''}
-      ${manager||w.stato===availabilityPending?`<button class="btn small ghost" data-edit-window>Modifica</button> <button class="btn small danger" data-remove-window>${manager?'Rimuovi':'Ritira'}</button>`:''}</td></tr>`).join('')||`<tr><td colspan="${manager?6:4}">Nessuna disponibilità.</td></tr>`}</tbody></table></div>`;
+      ${!readOnly&&(manager||w.stato===availabilityPending)?`<button class="btn small ghost" data-edit-window>Modifica</button> <button class="btn small danger" data-remove-window>${manager?'Rimuovi':'Ritira'}</button>`:''}</td></tr>`).join('')||`<tr><td colspan="${manager?6:4}">Nessuna disponibilità.</td></tr>`}</tbody></table></div>`;
   const filter=$('#availability-type',host);
   if(filter)filter.onchange=()=>{state.availabilityType=filter.value;renderAvailability(host)};
   const filterStatus=$('#availability-status',host);
   filterStatus.onchange=()=>{state.availabilityStatus=filterStatus.value;renderAvailability(host)};
+  if(readOnly)return;
   $('[data-add-availability]',host).onclick=()=>openAvailabilityForm(null,type);
   $('tbody',host).onclick=async e=>{
     const button=e.target.closest('button');
@@ -1488,6 +1918,11 @@ function renderAvailability(host){
     const value=review?{volontario:window.volontario,tipologia:window.tipologia,data:window.data,inizio:window.inizio,fine:window.fine,stato:review}:null;
     button.disabled=true;
     try{
+      if(review===availabilityApproved){
+        const decision=await checkAvailabilityCoverage(window);
+        if(decision==='edit'){openAvailabilityForm(window,type);return}
+        if(decision!=='accept')return;
+      }
       await saveAvailability(window.id,value,{legacy:window.legacy,expected:window});
       toast(review?'Valutazione salvata':'Disponibilità rimossa');
     }catch(error){werr(error)}finally{button.disabled=false}
@@ -1497,21 +1932,28 @@ function renderAvailability(host){
 function openAvailabilityForm(old,type){
   const manager=isStaffAdmin();
   const fields=[F('data','Data','date',{req:1}),F('inizio','Dalle','time',{req:1}),F('fine','Alle','time',{req:1})];
-  if(manager)fields.unshift(F('volontario','Volontario','ref',{ref:'utenti',req:1}));
+  if(manager)fields.unshift(F('volontario','Volontario','ref',{ref:'utenti',req:1}),F('tipologia','Mansione della fascia','select',{o:[],req:1}));
   openForm({title:old?'Modifica disponibilità':'Nuova disponibilità',fields,
     values:old||{data:romeNow().slice(0,10)},
     hook(form){
       if(!manager)return;
       const select=$('#f_volontario',form);
-      const users=DB.all('utenti').filter(u=>u.attivo&&(!type||u.ruolo===type||u.id===old?.volontario));
+      const users=DB.all('utenti').filter(u=>u.attivo&&(!type||userRoles(u).includes(type)||u.id===old?.volontario));
       select.innerHTML='<option value="">Seleziona</option>'+users.map(u=>`<option value="${esc(u.id)}">${esc(label('utenti',u.id))} · ${esc(ROLES[u.ruolo]?.l||u.ruolo)}</option>`).join('');
       select.value=old?.volontario||'';
+      const mission=$('#f_tipologia',form);
+      const update=()=>{
+        const roles=userRoles(DB.get('utenti',select.value));
+        mission.innerHTML='<option value="">Seleziona</option>'+roles.map(r=>`<option value="${esc(r)}">${esc(ROLES[r]?.l||r)}</option>`).join('');
+        mission.value=roles.includes(old?.tipologia)?old.tipologia:roles.includes(type)?type:roles[0]||'';
+      };
+      select.onchange=update;update();
     },
     onSave:async patch=>{
       if(patch.inizio>=patch.fine)return 'L’orario finale deve essere dopo quello iniziale.';
       const user=manager?DB.get('utenti',patch.volontario):Auth.user;
       if(!user?.attivo)return 'Seleziona un volontario con account attivo.';
-      const value={volontario:user.id,tipologia:user.ruolo,data:patch.data,inizio:patch.inizio,fine:patch.fine,
+      const value={volontario:user.id,tipologia:manager?patch.tipologia:role(),data:patch.data,inizio:patch.inizio,fine:patch.fine,
         stato:old?.stato||(manager?availabilityApproved:availabilityPending)};
       const id=old?.id||doc(collection(fs,availabilityCollection)).id;
       await saveAvailability(id,value,{legacy:old?.legacy,expected:old,create:!old});
@@ -1523,70 +1965,65 @@ function openAvailabilityForm(old,type){
 function openReminder(appointment,onClose,closeLabel='Vai al PDF'){
   const person=DB.get('persone',appointment.persona)||{};
   const profile=DB.get('schedeAssistiti',appointment.persona)||{};
-  const assigned=appointment.volontario?DB.get('volontari',appointment.volontario):null;
-  const operator=assigned||DB.get('utenti',appointment.operatore)||{};
-  const fullName=u=>[u.nome,u.cognome].filter(Boolean).join(' ');
-  const values={nome:person.nome,cognome:person.cognome,data:fmt(appointment.data),ora:appointment.ora,
-    operatore:fullName(operator)||operator.username,durata:appointment.durata};
+  const assignee=(appointment.volontario&&DB.get('volontari',appointment.volontario))||DB.get('utenti',appointment.operatore)||{};
+  const name=u=>[u.nome,u.cognome].filter(Boolean).join(' ')||u.username||'';
+  const values={nome:person.nome,cognome:person.cognome,data:fmt(appointment.data),ora:appointment.ora,operatore:name(assignee),durata:appointment.durata};
   const config=DB.get('configCaritas','modelliPromemoria')||{};
-  const channels={whatsapp:'WhatsApp',sms:'SMS',email:'Email'};
   const contacts={
-    persona:{phone:person.telefono||'',email:profile.emailPromemoria||person.email||''},
-    operatore:{phone:operator.telefono||DB.get('utenti',operator.utente)?.telefono||'',email:operator.email||DB.get('utenti',operator.utente)?.email||operator.username||''},
+    persona:{name:name(person),phone:person.telefono||'',email:profile.emailPromemoria||person.email||''},
+    operatore:{name:name(assignee),phone:assignee.telefono||DB.get('utenti',assignee.utente)?.telefono||'',
+      email:assignee.email||DB.get('utenti',assignee.utente)?.email||assignee.username||''},
   };
-  if(!reminderLink('email',contacts.operatore.email,'prova'))contacts.operatore.email='';
-  const drafts=Object.fromEntries(Object.keys(contacts).map(key=>[key,fillReminder(config[key]||templates[key],values)]));
-  if(appointment.categoria)for(const key of Object.keys(drafts))drafts[key]+=' Tipo: '+appointment.categoria+'.';
-  const recipientNames={persona:fullName(person)||'Persona assistita',operatore:fullName(operator)||'Operatore assegnato'};
-  let step='persona';
-  const ov=modal(`<h3>Promemoria appuntamento</h3><p>${esc(values.data)} alle ${esc(values.ora)} · ${esc(recipientNames.operatore)}</p>
-    <p data-recipient></p><div class="grid">
-    <div><label for="reminder-channel">Canale</label><select id="reminder-channel">${Object.entries(channels).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></div>
-    <div><label for="reminder-contact" data-contact-label>Recapito</label><input id="reminder-contact" autocomplete="off"></div>
-    <div class="full"><label for="reminder-body">Messaggio</label><textarea id="reminder-body" rows="5"></textarea></div></div>
-    <p role="status" data-feedback></p>
-    <div class="actions"><a class="btn" data-send>Invia su WhatsApp</a><button type="button" class="btn ghost" data-next>Passa all’operatore</button></div>`,true);
-  const channel=$('#reminder-channel',ov),contact=$('#reminder-contact',ov),body=$('#reminder-body',ov);
-  const send=$('[data-send]',ov),next=$('[data-next]',ov),close=$('[data-c]',ov),feedback=$('[data-feedback]',ov);
+  const existing=appointment.promemoria==='Confermati';
+  const ov=modal(`<h3>Promemoria appuntamento</h3><p>${esc(values.data)} alle ${esc(values.ora)}</p>
+    ${Object.entries(contacts).map(([key,row])=>`<fieldset class="panel" data-recipient="${key}">
+      <legend>${key==='persona'?'Assistito':'Operatore'} · ${esc(row.name)}</legend>
+      <label>Canale <select data-channel><option value="whatsapp">WhatsApp</option><option value="sms">SMS</option><option value="email">Email</option></select></label>
+      <label>Recapito <input data-contact type="tel" value="${esc(row.phone)}"></label>
+      <label>Messaggio <textarea data-body rows="3">${esc(fillReminder(config[key]||templates[key],values)+(appointment.categoria?' Tipo: '+appointment.categoria+'.':''))}</textarea></label>
+      <div class="toolbar"><a class="btn" data-send>Apri messaggio</a>
+      <label class="chk"><input type="checkbox" data-confirmed${existing?' checked':''}> Confermo di aver inviato il messaggio</label></div></fieldset>`).join('')}
+    <button class="btn" data-done-reminder disabled>${onClose?esc(closeLabel):'Concludi invio'}</button>
+    <p role="status" data-msg-status></p>`,true);
+  const status=$('[data-msg-status]',ov),done=$('[data-done-reminder]',ov),close=$('[data-c]',ov);
+  const confirmations=$$('[data-confirmed]',ov);
+  const evaluate=()=>{done.disabled=confirmations.some(input=>!input.checked)};
   const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-  const key=()=>channel.value==='email'?'email':'phone';
-  const isWhatsApp=()=>channel.value==='whatsapp';
-  function updateLink(){
-    const href=reminderLink(channel.value,contact.value,body.value,ios);
-    send.textContent=isWhatsApp()?'Invia su WhatsApp':channel.value==='sms'?'Apri SMS':'Apri email';
-    if(href)send.href=href;else send.removeAttribute('href');
-    send.setAttribute('aria-disabled',String(!href));
-    send.style.opacity=href?'1':'.55';
-    send.target=isWhatsApp()?'_blank':'_self';send.rel='noopener noreferrer';
+  for(const panel of $$('[data-recipient]',ov)){
+    const row=contacts[panel.dataset.recipient];
+    const channel=$('[data-channel]',panel),input=$('[data-contact]',panel),body=$('[data-body]',panel),link=$('[data-send]',panel);
+    const checkbox=$('[data-confirmed]',panel);
+    function draw(){
+      const href=reminderLink(channel.value,input.value,body.value,ios);
+      if(href)link.href=href;else link.removeAttribute('href');
+      link.textContent=channel.value==='whatsapp'?'Apri WhatsApp':channel.value==='email'?'Apri email':'Apri SMS';
+      link.target=channel.value==='whatsapp'?'_blank':'_self';link.rel='noopener noreferrer';
+      link.setAttribute('aria-disabled',String(!href));
+    }
+    if(!existing)checkbox.disabled=true;
+    link.onclick=()=>{if(link.hasAttribute('href'))checkbox.disabled=false};
+    function invalidate(){
+      if(!existing){checkbox.disabled=true;checkbox.checked=false;evaluate()}
+      draw();
+    }
+    channel.onchange=()=>{input.type=channel.value==='email'?'email':'tel';input.value=channel.value==='email'?row.email:row.phone;invalidate()};
+    input.oninput=body.oninput=invalidate;
+    checkbox.onchange=evaluate;draw();
   }
-  function showContact(){
-    const email=key()==='email';
-    contact.type=email?'email':'tel';
-    $('[data-contact-label]',ov).textContent=email?'Indirizzo email':'Numero di telefono';
-    contact.value=contacts[step][key()];
-    feedback.textContent='';
-    updateLink();
-  }
-  function showStep(){
-    const personStep=step==='persona';
-    $('[data-recipient]',ov).textContent=(personStep?'1 di 2 · Persona · ':'2 di 2 · Operatore · ')+recipientNames[step];
-    body.value=drafts[step];
-    next.hidden=!personStep;
-    if(personStep)next.textContent='Salta e passa all’operatore';
-    showContact();
-  }
-  contact.oninput=()=>{contacts[step][key()]=contact.value;updateLink()};
-  body.oninput=()=>{drafts[step]=body.value;updateLink()};
-  channel.onchange=showContact;
-  send.onclick=e=>{
-    if(!send.hasAttribute('href')){e.preventDefault();feedback.textContent='Inserisci un recapito valido e scrivi il messaggio.';return}
-    if(step==='persona')next.textContent='Passa all’operatore';
-    feedback.textContent='Conferma l’invio nell’app che si apre.'+(step==='persona'?' Poi torna qui e passa all’operatore.':'');
+  close.textContent=existing?'Chiudi':'Completa più tardi';
+  close.onclick=()=>{ov.remove();if(!existing)toast('Promemoria da inviare. Riaprili dall’agenda.')};
+  done.onclick=async()=>{
+    done.disabled=true;
+    try{
+      if(!existing){
+        const result=await updateAgendaRecord(appointment.id,{promemoria:'Confermati'});
+        if(result.error){status.textContent=result.error;return}
+      }
+      ov.remove();if(onClose)onClose();
+      refresh();toast('Invio confermato per entrambi i destinatari');
+    }catch(error){werr(error)}finally{evaluate()}
   };
-  next.onclick=()=>{step='operatore';showStep()};
-  close.textContent=onClose?closeLabel:'Chiudi';
-  close.onclick=()=>{ov.remove();if(onClose)onClose()};
-  showStep();
+  evaluate();
 }
 
 function adminReminders(host){
@@ -1610,63 +2047,94 @@ function adminReminders(host){
 }
 
 function communicationForm(form){
-  const type=$('#f_tipo',form),body=$('#f_testo',form),person=$('#f_persona',form),channel=$('#f_canale',form),date=$('#f_data',form);
+  const type=$('#f_tipo',form),body=$('#f_testo',form),target=$('#f_destinatario',form);
+  const channel=$('#f_canale',form),date=$('#f_data',form),group=$('#f_pubblico',form);
   const panel=document.createElement('div');
   panel.className='panel';
-  panel.innerHTML=`<div class="grid">
-    <div><label for="communication-phone">Telefono per SMS o WhatsApp</label><input id="communication-phone" type="tel"></div>
-    <div><label for="communication-email">Indirizzo email</label><input id="communication-email" type="email"></div>
-    </div><div class="toolbar"><a class="btn" data-communication-whatsapp>Invia su WhatsApp</a>
-    <a class="btn ghost" data-communication-channel></a></div>
-    <p role="status" data-communication-feedback>Conferma l’invio nell’app di messaggistica.</p>`;
+  panel.innerHTML='<div class="toolbar" data-communication-links></div><p role="status" data-communication-feedback></p>';
   $('.grid',form).after(panel);
-  const phone=$('#communication-phone',panel),email=$('#communication-email',panel);
-  const whatsapp=$('[data-communication-whatsapp]',panel),other=$('[data-communication-channel]',panel);
-  const feedback=$('[data-communication-feedback]',panel);
+  const links=$('[data-communication-links]',panel),feedback=$('[data-communication-feedback]',panel);
   const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
   let generated;
-  function setLink(a,url){
-    if(url)a.setAttribute('href',url);else a.removeAttribute('href');
-    a.setAttribute('aria-disabled',String(!url));
-    a.style.opacity=url?'1':'.55';
-  }
-  function updateLinks(){
-    setLink(whatsapp,reminderLink('whatsapp',phone.value,body.value));
-    const selected=channel.value.toLowerCase();
-    other.hidden=!['sms','email'].includes(selected);
-    other.textContent=selected==='sms'?'Apri SMS':'Apri email';
-    setLink(other,reminderLink(selected,selected==='email'?email.value:phone.value,body.value,ios,'Comunicazione Caritas'));
-  }
-  function setContacts(){
-    const profile=DB.get('persone',person.value)||{};
-    const sheet=DB.get('schedeAssistiti',person.value)||{};
-    phone.value=profile.telefono||'';
-    email.value=sheet.emailPromemoria||profile.email||'';
+  function recipients(){
+    if(group.value==='Operatori')return DB.all('utenti').filter(u=>u.attivo);
+    return DB.all('recapitiAssistiti').filter(p=>p.attivo);
   }
   function fill(){
-    const profile=DB.get('persone',person.value)||{};
+    const person=recipients().find(p=>p.id===target.value)||{};
     const settings=DB.get('configCaritas','modelliComunicazioni')||{};
     const template=settings[type.value]||TPL[type.value];
     if(template){
-      generated=fillReminder(template,{nome:profile.nome,cognome:profile.cognome,data:fmt(date.value)});
+      generated=fillReminder(template,{nome:person.nome,cognome:person.cognome,data:fmt(date.value)});
       body.value=generated;
     }
+  }
+  function updateLinks(){
+    links.replaceChildren();
+    feedback.textContent='';
+    if(!body.value.trim()||!target.value)return;
+    const selected=target.value==='tutti'?recipients():recipients().filter(p=>p.id===target.value);
+    const kind=channel.value.toLowerCase();
+    const seen=new Set();
+    for(const entry of selected){
+      const address=kind==='email'?(entry.email||entry.username||''):(entry.telefono||'');
+      const href=reminderLink(kind,address,body.value,ios,'Comunicazione Caritas');
+      if(!href||seen.has(href))continue;
+      seen.add(href);
+      const anchor=document.createElement('a');
+      anchor.className='btn ghost';anchor.href=href;
+      anchor.textContent=[entry.nome,entry.cognome].filter(Boolean).join(' ')||entry.username||'Destinatario';
+      if(kind==='whatsapp'){anchor.target='_blank';anchor.rel='noopener noreferrer'}
+      links.append(anchor);
+    }
+    feedback.textContent=`${seen.size} recapiti utilizzabili. Conferma l’invio nell’app che si apre.`;
+    if(target.value==='tutti'&&kind==='whatsapp'){
+      const copy=document.createElement('button');
+      copy.type='button';copy.className='btn';copy.textContent='Copia testo per lista broadcast';
+      copy.onclick=async()=>{
+        try{await navigator.clipboard.writeText(body.value);toast('Testo copiato')}
+        catch{body.focus();body.select();toast('Selezione pronta da copiare')}
+      };
+      links.prepend(copy);
+    }
+  }
+  function options(){
+    const previous=target.value;
+    target.innerHTML='<option value="">Seleziona</option><option value="tutti">Tutti</option>'+
+      recipients().map(entry=>`<option value="${esc(entry.id)}">${esc([entry.cognome,entry.nome].filter(Boolean).join(' ')||entry.username||entry.id)}</option>`).join('');
+    target.value=Array.from(target.options).some(option=>option.value===previous)?previous:'';
     updateLinks();
   }
-  type.onchange=fill;
-  person.onchange=()=>{setContacts();if(!body.value.trim()||body.value===generated)fill();else updateLinks()};
-  date.onchange=()=>{if(body.value===generated)fill()};
-  phone.oninput=email.oninput=body.oninput=channel.onchange=updateLinks;
-  whatsapp.target='_blank';whatsapp.rel='noopener noreferrer';
-  for(const anchor of [whatsapp,other])anchor.onclick=e=>{
-    if(!anchor.hasAttribute('href')){
-      e.preventDefault();feedback.textContent='Scrivi il messaggio e verifica il recapito per il canale scelto.';return;
+  group.onchange=()=>{target.value='';options()};
+  target.onchange=()=>{if(!body.value.trim()||body.value===generated)fill();updateLinks()};
+  type.onchange=()=>{fill();updateLinks()};
+  date.onchange=()=>{if(body.value===generated)fill();updateLinks()};
+  body.oninput=channel.onchange=updateLinks;
+  const initial=target.value;
+  options();
+  if(initial)target.value=initial;
+  if(!body.value.trim()&&type.value)fill();
+  updateLinks();
+}
+
+async function syncLegacyIntakes(){
+  if(!isStaffAdmin())return;
+  try{
+    const people=await stockRows('persone'),details=new Map((await stockRows('schedeAssistiti')).map(p=>[p.id,p]));
+    let batch=writeBatch(fs),count=0;
+    for(const p of people){
+      const sheet=details.get(p.id)||{};
+      const flags=p.paccoAlimentare===undefined&&sheet.paccoAlimentare===true;
+      if(flags){
+        batch.update(doc(fs,'persone',p.id),{paccoAlimentare:true,paccoBambini:+sheet.figliMin15>0||+sheet.famMin15>0||+sheet.minori15a17>0,paccoSpeciale:+p.nucleo>=5});
+      }
+      batch.set(contactRef(p.id),contactEntry(p,sheet.emailPromemoria||p.email));
+      count+=flags?2:1;
+      if(count>=395){await batch.commit();batch=writeBatch(fs);count=0}
     }
-    if(anchor===whatsapp){channel.value='WhatsApp';updateLinks()}
-    feedback.textContent='Conferma l’invio nell’app di messaggistica.';
-  };
-  setContacts();
-  if(!body.value.trim()&&type.value)fill();else updateLinks();
+    if(count)await batch.commit();
+    toast('Recapiti e pacchi storici aggiornati');
+  }catch(error){werr(error)}
 }
 
 function adminCommunications(host){
@@ -1776,14 +2244,15 @@ function openCalendarAppointment(day,id){
   if(!appointment)return openCalendarDay(day);
   if(role()==='ascolto'&&appointment.operatore===Auth.user.id&&!appointment.anonymous)return openListeningAppointment(id);
   const detailed=!appointment.anonymous&&canSeeCalendarDetails();
+  const editable=detailed&&role()!=='parroco';
   const ov=modal(`<h3>${esc(appointmentName(appointment))}</h3>
     <p>${esc(fmt(appointment.data))} · ${esc(appointment.ora||'Ora da definire')}${detailed&&appointment.durata?` · ${esc(appointment.durata)} min`:''}</p>
     ${detailed?appointmentContactDate(appointment):''}
     ${detailed?`<p>${esc(appointment.volontario?label('volontari',appointment.volontario):label('utenti',appointment.operatore)||'—')} · ${esc(appointment.stato||'')}</p>${appointment.categoria?`<p>${esc(appointment.categoria)} · ${esc(appointment.oggetto)}</p>`:''}`:appointmentCancelled(appointment)?'<p>Annullato</p>':''}
     <div class="toolbar"><button class="btn ghost" data-return>Torna al giorno</button>
-    ${detailed?`${role()==='ascolto'&&!appointmentCancelled(appointment)?'<button class="btn ghost" data-intake-cal>Scheda compilata</button>':''}<button class="btn ghost" data-edit>Modifica</button>${!appointmentCancelled(appointment)?'<button class="btn" data-remind>Invia promemoria</button><button class="btn danger" data-cancel>Elimina appuntamento</button>':''}`:''}</div>`);
+    ${editable?`${role()==='ascolto'&&!appointmentCancelled(appointment)?'<button class="btn ghost" data-intake-cal>Scheda compilata</button>':''}<button class="btn ghost" data-edit>Modifica</button>${!appointmentCancelled(appointment)?'<button class="btn" data-remind>Invia promemoria</button><button class="btn danger" data-cancel>Elimina appuntamento</button>':''}`:''}</div>`);
   $('[data-return]',ov).onclick=()=>{ov.remove();openCalendarDay(day)};
-  if(!detailed)return;
+  if(!editable)return;
   const intake=$('[data-intake-cal]',ov);
   if(intake)intake.onclick=()=>{ov.remove();openIntakeDetails(appointment.persona,id)};
   $('[data-edit]',ov).onclick=()=>{ov.remove();openRecord('appuntamenti',id,null,a=>openCalendarAppointment(a.data,id))};
@@ -1907,12 +2376,12 @@ function openFollowUpDetails(record){
     <p>${esc(record.esitoFollowup||record.prossimo||'')}</p>
     <div class="toolbar">${state==='Da gestire'?'<button class="btn" data-book-followup>Fissa appuntamento</button>':''}
     ${state==='Appuntamento fissato'&&appointment?.stato==='Effettuato'?'<button class="btn" data-confirm-followup>Conferma esito</button>':''}
-    <button class="btn ghost" data-edit-followup>Apri colloquio</button></div>`);
+    ${role()==='ascolto'?'':'<button class="btn ghost" data-edit-followup>Apri colloquio</button>'}</div>`);
   const book=$('[data-book-followup]',detail);
   if(book)book.onclick=()=>{detail.remove();openFollowUpBooking(record)};
   const verify=$('[data-confirm-followup]',detail);
   if(verify)verify.onclick=()=>{detail.remove();openFollowUpVerification(record.id)};
-  $('[data-edit-followup]',detail).onclick=()=>{detail.remove();openRecord('colloqui',record.id,null,()=>openAssignedTasks('followup'))};
+  const edit=$('[data-edit-followup]',detail);if(edit)edit.onclick=()=>{detail.remove();openRecord('colloqui',record.id,null,()=>openAssignedTasks('followup'))};
 }
 
 function openFollowUpVerification(id){
@@ -2034,7 +2503,7 @@ async function openFollowUpBooking(record){
           if(!assigned||!volunteerFits(assigned,patch.mansione,patch.specializzazione))return {error:'Il volontario selezionato non è più disponibile nella lista.'};
         }
         const duration=durationOf(settings.data()?.minuti);
-        const appointment={id:ref.id,persona:record.persona,operatore:interview.data().operatore||Auth.user.id,
+        const appointment={id:ref.id,promemoria:'Da inviare',persona:record.persona,operatore:interview.data().operatore||Auth.user.id,
           tipo:'Ordinario',stato:'Programmato',categoria:patch.categoria,oggetto:patch.oggetto,data:patch.data,ora:patch.ora,
           durata:duration,volontario:volunteer?.id||'',distribuzione:distribution,followup:record.id,
           creatoIl:new Date().toISOString(),creatoDa:Auth.user.username};

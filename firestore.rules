@@ -3,17 +3,28 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function me() { return get(/databases/$(database)/documents/utenti/$(request.auth.uid)).data; }
     function ok() { return request.auth != null && exists(/databases/$(database)/documents/utenti/$(request.auth.uid)) && me().attivo == true; }
+    function userRoles(user) { return user.get('ruoli',[user.ruolo]); }
+    function hasRole(role) { return role in userRoles(me()); }
+    function hasAnyRole(roles) { return userRoles(me()).hasAny(roles); }
+    function validRoles(user) {
+      let roles = userRoles(user);
+      return roles is list && user.ruolo in roles &&
+        roles.hasOnly(['admin','coordinatore','parroco','frontoffice','ascolto','magazzino','volontario','respdon','respvol']) &&
+        roles.size() >= 1 && roles.size() <= 5 && roles.toSet().size() == roles.size() &&
+        (!roles.hasAny(['admin','coordinatore','parroco','respvol']) || roles.size() == 1);
+    }
+    function readOnlyProfile() { return hasRole('parroco'); }
     function P() { return {
-      'persone': {'r': ['admin','coordinatore','frontoffice','ascolto','magazzino'], 'w': ['admin','coordinatore','frontoffice','ascolto']},
-      'richieste': {'r': ['admin','coordinatore','frontoffice','ascolto'], 'w': ['admin','coordinatore','frontoffice','ascolto']},
-      'appuntamenti': {'r': ['admin','coordinatore','frontoffice','ascolto'], 'w': ['admin','coordinatore','frontoffice','ascolto']},
-      'comunicazioni': {'r': ['admin','coordinatore','frontoffice','ascolto'], 'w': ['admin','coordinatore','frontoffice','ascolto']},
-      'colloqui': {'r': ['admin','coordinatore','ascolto'], 'w': ['admin','coordinatore','ascolto']},
+      'persone': {'r': ['admin','coordinatore','frontoffice','ascolto','magazzino'], 'w': ['admin','coordinatore']},
+      'richieste': {'r': ['admin','coordinatore'], 'w': ['admin','coordinatore']},
+      'appuntamenti': {'r': ['admin','coordinatore','frontoffice','ascolto'], 'w': ['admin','coordinatore']},
+      'comunicazioni': {'r': ['admin','coordinatore','ascolto'], 'w': ['admin','coordinatore','ascolto']},
+      'colloqui': {'r': ['admin','coordinatore'], 'w': []},
       'articoli': {'r': ['admin','coordinatore','magazzino'], 'w': ['admin','coordinatore','magazzino']},
       'movimenti': {'r': ['admin','coordinatore','magazzino'], 'w': ['admin','coordinatore','magazzino']},
-      'distribuzioni': {'r': ['admin','coordinatore','magazzino'], 'w': ['admin','coordinatore','magazzino']},
+      'distribuzioni': {'r': ['admin','coordinatore','magazzino'], 'w': []},
       'inventari': {'r': ['admin','coordinatore','magazzino'], 'w': ['admin','coordinatore','magazzino']},
-      'volontari': {'r': ['admin','coordinatore','respvol','volontario'], 'w': ['admin','coordinatore','respvol']},
+      'volontari': {'r': ['admin','coordinatore','respvol','volontario','frontoffice','ascolto'], 'w': ['admin','coordinatore','respvol']},
       'turni': {'r': ['admin','coordinatore','respvol','volontario'], 'w': ['admin','coordinatore','respvol']},
       'formazione': {'r': ['admin','coordinatore','respvol'], 'w': ['admin','coordinatore','respvol']},
       'donatori': {'r': ['admin','coordinatore','respdon'], 'w': ['admin','coordinatore','respdon']},
@@ -21,21 +32,413 @@ service cloud.firestore {
       'eventi': {'r': ['admin','coordinatore','respdon'], 'w': ['admin','coordinatore','respdon']},
       'enti': {'r': ['admin','coordinatore','ascolto'], 'w': ['admin','coordinatore','ascolto']},
       'invii': {'r': ['admin','coordinatore','ascolto'], 'w': ['admin','coordinatore','ascolto']},
-      'riunioni': {'r': ['admin','coordinatore','parroco'], 'w': ['admin','coordinatore','parroco']},
-      'azioni': {'r': ['admin','coordinatore','parroco'], 'w': ['admin','coordinatore','parroco']}
+      'riunioni': {'r': ['admin','coordinatore','parroco'], 'w': ['admin','coordinatore']},
+      'azioni': {'r': ['admin','coordinatore','parroco'], 'w': ['admin','coordinatore']}
     }; }
+    function coordinator() { return ok() && hasRole('coordinatore'); }
     match /utenti/{id} {
       allow read: if ok() || (request.auth != null && request.auth.uid == id);
-      allow create, delete: if ok() && me().ruolo == 'admin';
-      allow update: if ok() && (me().ruolo == 'admin' || (request.auth.uid == id && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChange','modificatoIl','modificatoDa'])));
+      allow delete: if ok() && hasRole('admin');
+      allow create: if ok() && validRoles(request.resource.data) && (hasRole('admin') ||
+        (coordinator() && request.resource.data.ruolo in ['coordinatore','parroco','frontoffice','ascolto','magazzino','respvol','respdon','volontario']));
+      allow update: if ok() && validRoles(request.resource.data) && (hasRole('admin') ||
+        (coordinator() && resource.data.ruolo != 'admin' &&
+          request.resource.data.ruolo in ['coordinatore','parroco','frontoffice','ascolto','magazzino','respvol','respdon','volontario'] &&
+          (id != request.auth.uid || (request.resource.data.ruolo == 'coordinatore' && request.resource.data.attivo == true)) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nome','cognome','telefono','email','ruolo','ruoli','attivo','modificatoIl','modificatoDa'])) ||
+        (request.auth.uid == id && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChange','modificatoIl','modificatoDa'])));
+    }
+    function frontOffice() { return ok() && hasRole('frontoffice'); }
+    function agendaStaff() { return ok() && hasAnyRole(['admin','coordinatore','frontoffice','ascolto']); }
+    function agendaPath() { return /databases/$(database)/documents/configCaritas/versioneAgenda; }
+    function advancesAgenda() {
+      return existsAfter(agendaPath()) && getAfter(agendaPath()).data.revisione ==
+        (exists(agendaPath()) ? get(agendaPath()).data.revisione + 1 : 1);
+    }
+    match /persone/{id} {
+      allow update: if listening() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['percorso','statoPratica','modificatoIl','modificatoDa']);
+      allow create: if (frontOffice() || listening()) &&
+        request.resource.data.keys().hasOnly(['nome', 'cognome', 'dataNascita', 'telefono', 'nucleo', 'paccoAlimentare', 'paccoBambini', 'paccoSpeciale', 'statoAnagrafica', 'id', 'codiceScheda', 'statoPratica', 'percorso', 'creatoIl', 'creatoDa']) &&
+        request.resource.data.id == id && request.resource.data.codiceScheda.matches('^[0-9]{5,}$') &&
+        request.resource.data.statoPratica == 'Programmato' && request.resource.data.percorso == '';
+      allow update: if (frontOffice() || listening()) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nome', 'cognome', 'dataNascita', 'telefono', 'nucleo', 'paccoAlimentare', 'paccoBambini', 'paccoSpeciale', 'statoAnagrafica', 'modificatoIl', 'modificatoDa']);
+    }
+    function assignedMeeting(operator, person, id) {
+      let appointment = get(/databases/$(database)/documents/appuntamenti/$(id)).data;
+      return appointment.operatore == operator && appointment.persona == person && appointment.stato != 'Annullato';
+    }
+    function assignedSheet(person) {
+      let grant = get(/databases/$(database)/documents/accessiSchede/$(request.auth.uid)/persone/$(person)).data;
+      return assignedMeeting(request.auth.uid, person, grant.appuntamento);
+    }
+    match /accessiSchede/{operator}/persone/{person} {
+      allow create, update: if listening() && operator == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['appuntamento']) && request.resource.data.appuntamento is string &&
+        assignedMeeting(operator, person, request.resource.data.appuntamento);
+    }
+    match /schedeAssistiti/{id} {
+      allow list: if agendaStaff() || (ok() && readOnlyProfile());
+      allow get: if agendaStaff() || (ok() && readOnlyProfile());
+      allow create, update: if agendaStaff() &&
+        existsAfter(/databases/$(database)/documents/persone/$(id)) &&
+        request.resource.data.keys().hasOnly(['primoContatto', 'operatoreCaritas', 'sesso', 'luogoNascita', 'cittadinanza', 'religione', 'codiceFiscale', 'convivenza', 'statoCivile', 'ciNumero', 'ciScadenza', 'ciEnte', 'passNumero', 'passScadenza', 'passEnte', 'patNumero', 'patScadenza', 'patEnte', 'docEstNumero', 'docEstScadenza', 'docEstEnte', 'telefonoReferente', 'emailPromemoria', 'viaRes', 'civicoRes', 'comuneRes', 'viaDom', 'civicoDom', 'comuneDom', 'abitazione', 'abitazioneAltro', 'lavoro', 'lavoroNote', 'coniugeCognome', 'coniugeNome', 'coniugeNaz', 'figliM', 'figliF', 'figliMin15', 'figliOltre15', 'famM', 'famF', 'famMin15', 'fam16a64', 'famOltre64', 'disabilita', 'difficoltaReddito', 'redditoCittadinanza', 'nessunReddito', 'paccoAlimentare', 'altraPrestazione', 'noteScheda', 'allegatoIsee', 'allegatoIdentita', 'capacitaTalenti', 'minori15a17']);
+      allow delete: if ok() && hasAnyRole(['admin','coordinatore']);
+    }
+    match /appuntamenti/{id} {
+      allow create: if (frontOffice() || listening()) && advancesAgenda() &&
+        request.resource.data.keys().hasOnly(['id','persona','data','ora','operatore','durata','tipo','stato','creatoIl','creatoDa','promemoria']) &&
+        request.resource.data.id == id && request.resource.data.stato == 'Programmato' &&
+        request.resource.data.durata is int && request.resource.data.durata >= 5 && request.resource.data.durata <= 240 &&
+        request.resource.data.data.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        request.resource.data.ora.matches('^[0-9]{2}:[0-9]{2}$') &&
+        exists(/databases/$(database)/documents/persone/$(request.resource.data.persona)) &&
+        'ascolto' in userRoles(get(/databases/$(database)/documents/utenti/$(request.resource.data.operatore)).data) &&
+        get(/databases/$(database)/documents/utenti/$(request.resource.data.operatore)).data.attivo == true;
+    }
+    function dateValid(value) {
+      return value is string && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+    function timeValid(value) {
+      return value is string && value.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+    match /appuntamenti/{id} {
+      allow update: if (frontOffice() || (listening() && resource.data.operatore == request.auth.uid)) && advancesAgenda() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['persona','data','ora','operatore','tipo','stato','modificatoIl','modificatoDa']) &&
+        request.resource.data.stato in ['Programmato','Confermato','Effettuato','Annullato','Mancata presentazione'] &&
+        ((resource.data.get('followup','') == '' && resource.data.get('colloquioOrigine','') == '') ||
+          (request.resource.data.persona == resource.data.persona && request.resource.data.operatore == resource.data.operatore &&
+          (resource.data.get('distribuzione','') == '' || request.resource.data.data == resource.data.data))) &&
+        (request.resource.data.get('persona','') == resource.data.get('persona','') ||
+          exists(/databases/$(database)/documents/persone/$(request.resource.data.persona))) &&
+        (request.resource.data.get('operatore','') == resource.data.get('operatore','') ||
+          ('ascolto' in userRoles(get(/databases/$(database)/documents/utenti/$(request.resource.data.operatore)).data) &&
+          get(/databases/$(database)/documents/utenti/$(request.resource.data.operatore)).data.attivo == true)) &&
+        (request.resource.data.get('data','') == resource.data.get('data','') || dateValid(request.resource.data.data)) &&
+        (request.resource.data.get('ora','') == resource.data.get('ora','') || timeValid(request.resource.data.ora));
+    }
+    function completesAssignedMeeting(id) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let path = /databases/$(database)/documents/colloqui/$(after.colloquioOrigine);
+      let newInterview = getAfter(path).data;
+      let prior = /databases/$(database)/documents/colloqui/$(before.get('colloquioOrigine',''));
+      return before.operatore == request.auth.uid &&
+        before.get('followup','') == '' &&
+        before.stato in ['Programmato','Confermato','Effettuato'] &&
+        (before.get('colloquioOrigine','') == '' || !exists(prior)) &&
+        after.diff(before).affectedKeys().hasOnly(['stato','colloquioOrigine','modificatoIl','modificatoDa']) &&
+        after.stato == 'Effettuato' && !exists(path) && existsAfter(path) &&
+        newInterview.appuntamentoOrigine == id &&
+        newInterview.operatore == before.operatore && newInterview.persona == before.persona;
+    }
+    function clearsDeletedInterview(id) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let path = /databases/$(database)/documents/colloqui/$(before.colloquioOrigine);
+      return before.operatore == request.auth.uid && after.colloquioOrigine == '' &&
+        after.diff(before).affectedKeys().hasOnly(['colloquioOrigine','modificatoIl','modificatoDa']) &&
+        get(path).data.appuntamentoOrigine == id && !existsAfter(path);
+    }
+    match /appuntamenti/{id} {
+      allow update: if listening() && advancesAgenda() &&
+        (completesAssignedMeeting(id) || clearsDeletedInterview(id));
+    }
+    function calendarMatches(id) {
+      let path = /databases/$(database)/documents/appuntamenti/$(id);
+      let entry = request.resource.data;
+      let appointment = getAfter(path).data;
+      return entry.keys().hasOnly(['data','ora','annullato']) &&
+        dateValid(entry.data) && (entry.ora == '' || timeValid(entry.ora)) &&
+        entry.data == appointment.data && entry.ora == appointment.get('ora','') &&
+        entry.annullato == (appointment.get('stato','') == 'Annullato');
+    }
+    match /calendarioAppuntamenti/{id} {
+      allow read: if ok() && hasAnyRole(['admin','coordinatore','parroco','frontoffice','ascolto','respdon','respvol']);
+      allow create, update: if agendaStaff() && calendarMatches(id);
+      allow delete: if ok() && hasAnyRole(['admin','coordinatore']) &&
+        !existsAfter(/databases/$(database)/documents/appuntamenti/$(id));
+    }
+    function validCommunicationText(text) {
+      return text is string && text.size() > 0 && text.size() <= 2000;
+    }
+    match /configCaritas/{key} {
+      allow read: if agendaStaff() || (ok() && (readOnlyProfile() || key in ['magazzino','versioneMagazzino','modelliComunicazioni']));
+      allow write: if key == 'durataAgenda' && ok() && hasRole('admin') &&
+        request.resource.data.keys().hasOnly(['minuti']) &&
+        request.resource.data.minuti is int && request.resource.data.minuti >= 5 && request.resource.data.minuti <= 240;
+      allow create, update: if key == 'magazzino' && managesAvailability() &&
+        request.resource.data.keys().hasOnly(['riserva','operatori']) &&
+        request.resource.data.riserva is int && request.resource.data.riserva >= 0 &&
+        request.resource.data.riserva <= 100 && request.resource.data.operatori is bool;
+      allow create, update: if key == 'versioneMagazzino' && warehouseStaff() &&
+        request.resource.data.keys().hasOnly(['revisione']) &&
+        request.resource.data.revisione is int &&
+        request.resource.data.revisione == (resource == null ? 1 : resource.data.revisione + 1);
+      allow create, update: if key == 'modelliComunicazioni' && ok() && hasRole('admin') &&
+        request.resource.data.keys().hasOnly(['Conferma appuntamento', 'Promemoria', 'Distribuzione', 'Variazione orario', 'Evento', 'Info di servizio']) &&
+        validCommunicationText(request.resource.data['Conferma appuntamento']) &&
+        validCommunicationText(request.resource.data['Promemoria']) &&
+        validCommunicationText(request.resource.data['Distribuzione']) &&
+        validCommunicationText(request.resource.data['Variazione orario']) &&
+        validCommunicationText(request.resource.data['Evento']) &&
+        validCommunicationText(request.resource.data['Info di servizio']);
+      allow create, update: if key == 'modelliPromemoria' && ok() && hasRole('admin') &&
+        request.resource.data.keys().hasOnly(['persona','operatore']) &&
+        request.resource.data.persona is string && request.resource.data.persona.size() > 0 &&
+        request.resource.data.persona.size() <= 2000 &&
+        request.resource.data.operatore is string && request.resource.data.operatore.size() > 0 &&
+        request.resource.data.operatore.size() <= 2000;
+      allow create, update: if key == 'versioneAgenda' && agendaStaff() &&
+        request.resource.data.keys().hasOnly(['revisione']) &&
+        request.resource.data.revisione is int && advancesAgenda();
+      allow create, update: if key == 'progressivoSchede' && agendaStaff() &&
+        request.resource.data.keys().hasOnly(['ultimo']) && request.resource.data.ultimo is int &&
+        request.resource.data.ultimo > (resource == null ? 0 : resource.data.ultimo);
+    }
+    function managesAvailability() {
+      return ok() && hasAnyRole(['admin','coordinatore']);
+    }
+    function validAvailability(entry) {
+      let user = get(/databases/$(database)/documents/utenti/$(entry.volontario)).data;
+      return entry.keys().hasOnly(['volontario','tipologia','data','inizio','fine','stato']) &&
+        user.attivo == true && entry.tipologia in userRoles(user) && dateValid(entry.data) &&
+        timeValid(entry.inizio) && timeValid(entry.fine) && entry.inizio < entry.fine &&
+        entry.stato in ['Da confermare','Confermata','Rifiutata'];
+    }
+    function agreesWithListeningAgenda(id, entry) {
+      let path = /databases/$(database)/documents/disponibilitaAscolto/$(id);
+      let slot = getAfter(path).data;
+      return entry.tipologia == 'ascolto' && entry.stato == 'Confermata'
+        ? existsAfter(path) && slot.operatore == entry.volontario && slot.data == entry.data &&
+          slot.inizio == entry.inizio && slot.fine == entry.fine
+        : !existsAfter(path);
+    }
+    match /disponibilitaVolontari/{id} {
+      allow read: if managesAvailability() || (ok() && readOnlyProfile()) || (ok() && resource.data.volontario == request.auth.uid) ||
+        (readsOperatorCalendar() && resource.data.stato == 'Confermata');
+      allow create: if validAvailability(request.resource.data) &&
+        ((managesAvailability() && agreesWithListeningAgenda(id, request.resource.data)) ||
+         (ok() && !hasRole('parroco') && request.resource.data.volontario == request.auth.uid && request.resource.data.stato == 'Da confermare'));
+      allow update: if validAvailability(request.resource.data) &&
+        ((managesAvailability() && agreesWithListeningAgenda(id, request.resource.data)) ||
+         (ok() && !hasRole('parroco') && resource.data.volontario == request.auth.uid && request.resource.data.volontario == request.auth.uid &&
+          resource.data.stato == 'Da confermare' && request.resource.data.stato == 'Da confermare'));
+      allow delete: if (managesAvailability() &&
+        !existsAfter(/databases/$(database)/documents/disponibilitaAscolto/$(id))) ||
+        (ok() && !hasRole('parroco') && resource.data.volontario == request.auth.uid && resource.data.stato == 'Da confermare');
+    }
+    match /disponibilitaAscolto/{id} {
+      allow read: if agendaStaff() || readsOperatorCalendar();
+      allow write: if managesAvailability() && advancesAgenda();
+    }
+    function listening() { return ok() && hasRole('ascolto'); }
+    function readsOperatorCalendar() {
+      return ok() && hasAnyRole(['admin','coordinatore','parroco','frontoffice']);
+    }
+    function eventStaff() {
+      return ok() && hasAnyRole(['admin','coordinatore','respdon']);
+    }
+    match /richieste/{id} {
+      allow read: if listening() && resource.data.responsabile == request.auth.uid;
+      allow create: if listening() && request.resource.data.responsabile == request.auth.uid;
+      allow update: if listening() && resource.data.responsabile == request.auth.uid &&
+        request.resource.data.responsabile == request.auth.uid;
+    }
+    function canUpdateInterview() {
+      return managesAvailability() || (listening() && resource.data.operatore == request.auth.uid &&
+        request.resource.data.operatore == request.auth.uid);
+    }
+    function followUpCanBeBooked(before) {
+      let previous = before.get('appuntamentoFollowup','');
+      let path = /databases/$(database)/documents/appuntamenti/$(previous);
+      return before.get('esitoFollowup','') == '' &&
+        (previous == '' ? before.get('followUpFatto',false) == false :
+          (!exists(path) || get(path).data.stato in ['Annullato','Mancata presentazione']));
+    }
+    function followsBooking(id, before, after, keys) {
+      let path = /databases/$(database)/documents/appuntamenti/$(after.appuntamentoFollowup);
+      let appointment = getAfter(path).data;
+      return keys.hasOnly(['appuntamentoFollowup','followUpFatto','dataFollowUp','modificatoIl','modificatoDa']) &&
+        after.followUpFatto == false && followUpCanBeBooked(before) &&
+        !exists(path) && existsAfter(path) && appointment.followup == id &&
+        appointment.persona == before.persona &&
+        appointment.operatore == before.get('operatore',request.auth.uid) &&
+        appointment.stato == 'Programmato' &&
+        (after.get('dataFollowUp','') == '' ||
+          (dateValid(after.dataFollowUp) && after.dataFollowUp >= appointment.data));
+    }
+    function followsVerification(id, before, after, keys) {
+      let appointment = get(/databases/$(database)/documents/appuntamenti/$(before.appuntamentoFollowup)).data;
+      return keys.hasOnly(['followUpFatto','esitoFollowup','verificatoFollowupIl']) &&
+        before.get('esitoFollowup','') == '' && after.followUpFatto == true &&
+        validCommunicationText(after.esitoFollowup) &&
+        after.verificatoFollowupIl.matches('^[-0-9T:Z.]{24}$') &&
+        appointment.followup == id && appointment.persona == before.persona && appointment.stato == 'Effettuato';
+    }
+    function followsInterviewUpdate(id) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let keys = after.diff(before).affectedKeys();
+      return !keys.hasAny(['appuntamentoFollowup','followUpFatto','esitoFollowup','verificatoFollowupIl']) ||
+        (keys.hasAny(['appuntamentoFollowup']) && followsBooking(id,before,after,keys)) ||
+        (keys.hasAny(['esitoFollowup']) && followsVerification(id,before,after,keys));
+    }
+    function interviewOriginValid(id) {
+      let record = request.resource.data;
+      let path = /databases/$(database)/documents/appuntamenti/$(record.appuntamentoOrigine);
+      let after = getAfter(path).data;
+      return after.operatore == record.operatore && after.persona == record.persona &&
+        after.stato == 'Effettuato' && after.colloquioOrigine == id &&
+        get(path).data.get('colloquioOrigine','') != id;
+    }
+    function interviewCanBeDeleted() {
+      let reference = resource.data.get('appuntamentoFollowup','');
+      let path = /databases/$(database)/documents/appuntamenti/$(reference);
+      return reference == '' || resource.data.get('esitoFollowup','') != '' ||
+        !exists(path) || get(path).data.stato in ['Annullato','Mancata presentazione'];
+    }
+    match /colloqui/{id} {
+      allow read: if listening();
+      allow create: if (managesAvailability() || (listening() && request.resource.data.operatore == request.auth.uid)) &&
+        !request.resource.data.keys().hasAny(['appuntamentoFollowup','esitoFollowup','verificatoFollowupIl']) &&
+        request.resource.data.get('followUpFatto',false) == false &&
+        (request.resource.data.get('appuntamentoOrigine','') == '' || interviewOriginValid(id));
+      allow update: if canUpdateInterview() && followsInterviewUpdate(id) &&
+        (!listening() || hasAnyRole(['admin','coordinatore']) ||
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['appuntamentoFollowup','followUpFatto','dataFollowUp','esitoFollowup','verificatoFollowupIl','modificatoIl','modificatoDa'])) &&
+        request.resource.data.get('appuntamentoOrigine','') == resource.data.get('appuntamentoOrigine','') &&
+        (resource.data.get('appuntamentoOrigine','') == '' ||
+          (request.resource.data.persona == resource.data.persona && request.resource.data.operatore == resource.data.operatore));
+      allow delete: if managesAvailability() &&
+        interviewCanBeDeleted();
+    }
+    match /eventiCalendario/{id} {
+      allow read: if readsOperatorCalendar() || eventStaff();
+      allow create, update: if eventStaff() &&
+        request.resource.data.keys().hasOnly(['titolo','data']) &&
+        request.resource.data.titolo is string && dateValid(request.resource.data.data) &&
+        request.resource.data.titolo == getAfter(/databases/$(database)/documents/eventi/$(id)).data.titolo &&
+        request.resource.data.data == getAfter(/databases/$(database)/documents/eventi/$(id)).data.data;
+      allow delete: if eventStaff() && !existsAfter(/databases/$(database)/documents/eventi/$(id));
+    }
+    function validDistributionAccess(operator, person, interviewId) {
+      let interview = get(/databases/$(database)/documents/colloqui/$(interviewId)).data;
+      return interview.operatore == operator && interview.persona == person;
+    }
+    function hasDistributionAccess(person) {
+      let access = get(/databases/$(database)/documents/accessiFollowup/$(request.auth.uid)/persone/$(person)).data;
+      return validDistributionAccess(request.auth.uid, person, access.colloquio);
+    }
+    match /accessiFollowup/{operator}/persone/{person} {
+      allow create, update: if listening() && operator == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['colloquio']) &&
+        validDistributionAccess(operator, person, request.resource.data.colloquio);
+    }
+    match /distribuzioni/{id} {
+      allow create: if warehouseStaff() && (request.resource.data.get('piano','') == '' || warehouseGeneration());
+      allow update, delete: if warehouseStaff();
+      allow read: if listening() && resource.data.tipo == 'Ordinaria' &&
+        resource.data.esito == 'Pianificata' && hasDistributionAccess(resource.data.persona);
+    }
+    function checkedFollowUp(id, a) {
+      let path = /databases/$(database)/documents/colloqui/$(a.followup);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return before.operatore == request.auth.uid && before.persona == a.persona &&
+        a.operatore == request.auth.uid && followUpCanBeBooked(before) &&
+        after.followUpFatto == false && after.appuntamentoFollowup == id;
+    }
+    function followUpRecipient(a) {
+      return (a.categoria in ['Servizio','Consulenza'] && a.distribuzione == '' &&
+        get(/databases/$(database)/documents/volontari/$(a.volontario)).data.stato == 'Attivo') ||
+        (a.categoria == 'Bene ordinario' && a.volontario == '' &&
+         (a.distribuzione == '' || followUpDistribution(a)));
+    }
+    function followUpDistribution(a) {
+      let dist = get(/databases/$(database)/documents/distribuzioni/$(a.distribuzione)).data;
+      return dist.persona == a.persona && dist.data == a.data &&
+        dist.tipo == 'Ordinaria' && dist.esito == 'Pianificata';
+    }
+    match /appuntamenti/{id} {
+      allow create: if listening() && advancesAgenda() &&
+        request.resource.data.keys().hasOnly(['id','persona','operatore','tipo','stato','categoria','oggetto','data','ora','durata','volontario','distribuzione','followup','creatoIl','creatoDa','promemoria']) &&
+        request.resource.data.id == id && request.resource.data.stato == 'Programmato' &&
+        dateValid(request.resource.data.data) && timeValid(request.resource.data.ora) &&
+        request.resource.data.durata is int && request.resource.data.durata >= 5 && request.resource.data.durata <= 240 &&
+        request.resource.data.oggetto is string && request.resource.data.oggetto.size() > 0 &&
+        checkedFollowUp(id, request.resource.data) && followUpRecipient(request.resource.data);
+    }
+    function countMetric(value) { return value is int && value >= 0; }
+    match /reportSupervisione/{id} {
+      allow read: if ok() && hasAnyRole(['admin','coordinatore','parroco']);
+      allow create, update: if managesAvailability() && id == 'corrente' &&
+        request.resource.data.keys().hasOnly(['mese','aggiornato','programma','effettuati','inAttesa','consegne','volontari']) &&
+        request.resource.data.mese.matches('^[0-9]{4}-[0-9]{2}$') &&
+        request.resource.data.aggiornato.matches('^[-0-9T:Z.]{24}$') &&
+        countMetric(request.resource.data.programma) && countMetric(request.resource.data.effettuati) &&
+        countMetric(request.resource.data.inAttesa) && countMetric(request.resource.data.consegne) &&
+        countMetric(request.resource.data.volontari);
+    }
+    function warehouseStaff() { return ok() && hasAnyRole(['admin','coordinatore','magazzino']); }
+    function warehouseGeneration() {
+      return managesAvailability() || (warehouseStaff() &&
+        get(/databases/$(database)/documents/configCaritas/magazzino).data.operatori == true);
+    }
+    match /recapitiAssistiti/{id} {
+      allow read: if ok();
+      allow create, update: if agendaStaff() &&
+        request.resource.data.keys().hasOnly(['nome','cognome','telefono','email','attivo']) &&
+        request.resource.data.attivo is bool &&
+        request.resource.data.nome == getAfter(/databases/$(database)/documents/persone/$(id)).data.nome &&
+        request.resource.data.cognome == getAfter(/databases/$(database)/documents/persone/$(id)).data.cognome &&
+        request.resource.data.telefono == getAfter(/databases/$(database)/documents/persone/$(id)).data.get('telefono','') &&
+        request.resource.data.attivo == (getAfter(/databases/$(database)/documents/persone/$(id)).data.get('statoAnagrafica','attivo') == 'attivo');
+    }
+    match /comunicazioni/{id} {
+      allow read: if ok() && (resource.data.get('autore','') == request.auth.uid || agendaStaff() || readOnlyProfile());
+      allow create: if ok() && !readOnlyProfile() && request.resource.data.autore == request.auth.uid;
+      allow update: if ok() && !readOnlyProfile() && resource.data.autore == request.auth.uid &&
+        request.resource.data.autore == request.auth.uid;
+    }
+    match /appuntamenti/{id} {
+      allow update: if agendaStaff() && advancesAgenda() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['promemoria','modificatoIl','modificatoDa']) &&
+        request.resource.data.promemoria == 'Confermati';
+    }
+    match /pianiDistribuzione/{id} {
+      allow read: if warehouseStaff() || (ok() && readOnlyProfile());
+      allow create, update: if warehouseGeneration();
+    }
+    match /donazioniMagazzino/{id} {
+      allow read: if ok() && (hasAnyRole(['admin','coordinatore','magazzino','respdon']) || readOnlyProfile());
+      allow create: if warehouseStaff() &&
+        request.resource.data.keys().hasOnly(['data','bene','quantita','unita','stato']) &&
+        request.resource.data.stato == 'Da assegnare' &&
+        getAfter(/databases/$(database)/documents/movimenti/$(id)).data.fonte == 'Donazione' &&
+        getAfter(/databases/$(database)/documents/movimenti/$(id)).data.tipo == 'Entrata';
+      allow update: if ok() && hasAnyRole(['admin','coordinatore','respdon']) &&
+        resource.data.stato == 'Da assegnare' && request.resource.data.stato == 'Assegnata' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stato','donatore','assegnataIl']) &&
+        exists(/databases/$(database)/documents/donatori/$(request.resource.data.donatore));
     }
     match /audit/{id} {
-      allow create: if ok();
-      allow read: if ok() && me().ruolo in ['admin','coordinatore','parroco'];
+      allow create: if ok() && !hasRole('parroco');
+      allow read: if ok() && hasAnyRole(['admin','coordinatore','parroco']);
+    }
+    function resettable(collectionId) {
+      return collectionId in ['persone','richieste','appuntamenti','colloqui','comunicazioni','articoli','movimenti','distribuzioni','inventari','volontari','turni','formazione','donatori','donazioni','eventi','enti','invii','riunioni','azioni','audit','disponibilitaAscolto','schedeAssistiti','calendarioAppuntamenti','disponibilitaVolontari','eventiCalendario','reportSupervisione','recapitiAssistiti','pianiDistribuzione','donazioniMagazzino'];
     }
     match /{coll}/{id} {
-      allow read: if ok() && (coll in P()) && me().ruolo in P()[coll].r;
-      allow write: if ok() && (coll in P()) && me().ruolo in P()[coll].w;
+      allow delete: if ok() && hasRole('admin') && resettable(coll);
+    }
+    match /{grants}/{operator}/persone/{person} {
+      allow read, delete: if ok() && hasRole('admin') && grants in ['accessiFollowup','accessiSchede'];
+    }
+    match /{coll}/{id} {
+      allow read: if ok() && (coll in P()) && (readOnlyProfile() || hasAnyRole(P()[coll].r));
+      allow write: if ok() && (coll in P()) && hasAnyRole(P()[coll].w);
     }
   }
 }

@@ -8,7 +8,7 @@ export const sheetGroups = [
     text('luogoNascita','Luogo di nascita'),['dataNascita','Data di nascita','date'],
     text('cittadinanza','Cittadinanza'),text('religione','Religione'),text('codiceFiscale','Codice fiscale'),
     select('convivenza','Convivenza di coppia','Sì','No'),select('statoCivile','Stato civile','Celibe/nubile','Coniugato/a','Separato/a','Divorziato/a','Vedovo/a')]],
-  ...[['ci','Carta d’identità'],['pass','Passaporto'],['pat','Patente auto'],['docEst','Documento straniero']].map(([key,label]) =>
+  ...[['ci','Carta d’identità'],['pass','Passaporto'],['docEst','Documento straniero']].map(([key,label]) =>
     [label,[text(key+'Numero','Numero'),[key+'Scadenza','Scadenza','date'],text(key+'Ente','Rilasciato da')]]),
   ['Recapiti telefonici', [text('telefono','Casa/cellulare proprio'),text('telefonoReferente','Casa/cellulare di coniuge, parente o conoscente')]],
   ['Residenza e domicilio', [text('viaRes','Via di residenza'),text('civicoRes','Civico'),text('comuneRes','Comune di residenza'),
@@ -29,6 +29,12 @@ export const sheetGroups = [
 ];
 
 const declaration = 'Dichiaro di autorizzare il trattamento dei miei dati personali riportati nella presente scheda e da me forniti all’operatore della Caritas che l’ha compilata, secondo quanto previsto dal D.Lgs. 196/2003 e per gli scopi strettamente inerenti il ricevimento dei servizi erogati dalla Caritas Parrocchiale San Giovanni Apostolo ed Evangelista con sede in Catania L.go S. Gaspare Bertoni, n. 1. Responsabile del trattamento è il Parroco pro-tempore.';
+export async function addPdfLogo(doc) {
+  const logo = await fetch(new URL('./logo-pdf.png', import.meta.url));
+  if (!logo.ok) throw new Error('Logo PDF non disponibile');
+  doc.addImage(new Uint8Array(await logo.arrayBuffer()), 'PNG', 169, 10, 26, 26, undefined, 'FAST');
+}
+
 export async function sheetPdf(p, display) {
   if (!globalThis.jspdf) await new Promise((resolve,reject) => {
     const script = document.createElement('script');
@@ -38,6 +44,7 @@ export async function sheetPdf(p, display) {
     document.head.append(script);
   });
   const doc = new globalThis.jspdf.jsPDF({format:'a4'});
+  await addPdfLogo(doc);
   let y = 16;
   const newPage = () => {
     doc.addPage();
@@ -67,7 +74,7 @@ export async function sheetPdf(p, display) {
   line('CARITAS PARROCCHIALE',{size:17,bold:true});
   line('Parrocchia San Giovanni Apostolo ed Evangelista');
   line('Largo S. Gaspare Bertoni, 1 - 95126 Catania - Tel. 095 491306');
-  y+=4;
+  y=42;
   line('SCHEDA RILEVAZIONE ASSISTITI',{size:14,bold:true});
   line('Codice scheda: '+(p.codiceScheda || '____________'));
   for (const [heading,fields] of sheetGroups) {
