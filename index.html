@@ -173,10 +173,24 @@ button.kpi span,button.kpi strong{display:block}
 }
 </style>
 <style>
-.interview-layout{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
-.interview-history{max-height:62vh;overflow:auto;align-self:start}
+.interview-overlay{padding:10px}
+.interview-overlay .modal{max-width:none;min-width:0}
+.interview-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem}
+.interview-history{margin:0;overflow-wrap:anywhere}
 [hidden]{display:none!important}
-@media(max-width:720px){.interview-layout{grid-template-columns:1fr}.interview-history{max-height: none}}
+@media(min-width:761px){
+ .interview-overlay .modal{height:calc(100dvh - 20px);display:flex;flex-direction:column}
+ .interview-overlay form{display:flex;flex-direction:column;flex:1;min-height:0}
+ .interview-layout{flex:1;min-height:0}
+ .interview-layout>.grid,.interview-history{overflow:auto;align-content:start;overscroll-behavior:contain}
+ .interview-layout>.grid{padding-right:8px}
+ .interview-overlay .actions{flex-wrap:wrap}
+}
+@media(max-width:760px){
+ .interview-overlay .modal{padding:14px}
+ .interview-layout{grid-template-columns:minmax(0,1fr)}
+ .interview-overlay .actions{flex-wrap:wrap}
+}
 </style></head>
 <body>
 <noscript>Per usare l'app Caritas è necessario attivare JavaScript.</noscript>
@@ -1646,6 +1660,7 @@ async function changePersonStatus(id,status){
 
 function interviewHistory(form,personId){
   if(role()!=='ascolto')return;
+  form.closest('.overlay').classList.add('interview-overlay');
   const history=document.createElement('aside');
   history.className='panel interview-history';
   const inner=$('.grid',form);
