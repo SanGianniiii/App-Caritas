@@ -1,4 +1,4 @@
-const V='caritas-v18-password-logo',SHELL=['./','index.html','manifest.webmanifest','logo.webp','logo-pdf.png','icon-192.webp','icon-512.webp','agenda.mjs','calendario.mjs','promemoria.mjs','scheda.mjs','magazzino.mjs','vendor/codice-fiscale.js','vendor/jspdf.umd.min.js'];
+const V='caritas-v19-appuntamenti-volontari',SHELL=['./','index.html','manifest.webmanifest','logo.webp','logo-pdf.png','icon-192.webp','icon-512.webp','agenda.mjs','calendario.mjs','promemoria.mjs','scheda.mjs','magazzino.mjs','vendor/codice-fiscale.js','vendor/jspdf.umd.min.js'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)));self.skipWaiting()});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('caritas-')&&x!==V).map(x=>caches.delete(x)))));self.clients.claim()});
 self.addEventListener('fetch',e=>{const r=e.request,u=new URL(r.url);
