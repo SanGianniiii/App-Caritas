@@ -182,7 +182,7 @@ button.kpi span,button.kpi strong{display:block}
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail,deleteUser} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
 import {allocateDelivery,planPackages,packageNames} from "./magazzino.mjs";
-import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,or,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
+import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,or,limit,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {firstSlot,romeNow,slotsOverlap} from "./agenda.mjs";
 import {monthDays,shiftMonth,liturgy} from "./calendario.mjs";
 import {templates,fillReminder,reminderLink} from "./promemoria.mjs";
@@ -1287,7 +1287,16 @@ async function resetOperationalData(button){
     }
     const residue=await Promise.all(collections.map(name=>getDocsFromServer(collection(fs,name))));
     if(residue.some(list=>!list.empty)){status.textContent='Sono comparsi altri dati durante il reset. Ripeti il reset quando le postazioni sono chiuse.';return}
-    status.textContent='Reset completato. Account e impostazioni conservati.';
+    const resetCounter=await runTransaction(fs,async tx=>{
+      const counter=sheetsCounter();
+      const current=await tx.get(counter);
+      const people=await getDocsFromServer(query(collection(fs,'persone'),limit(1)));
+      if(!people.empty)return false;
+      if(current.exists())tx.delete(counter);
+      return true;
+    });
+    if(!resetCounter){status.textContent='È stata creata una scheda durante il reset. Il progressivo è stato conservato.';return}
+    status.textContent='Reset completato. La prossima scheda sarà 00001. Account e impostazioni conservati.';
     Audit.log('reset iniziale','impostazioni','',String(deleted)+' documenti eliminati');
     toast('Reset iniziale completato');
   }catch(error){status.textContent='Reset interrotto. Verifica gli elementi ancora presenti prima di ripetere.';werr(error)}
