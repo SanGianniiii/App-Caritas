@@ -81,30 +81,42 @@ export function allocateDelivery(movements,items,date){
 export function planPackages({people,articles,movements,reservations,date,reserve=0}){
   const lots=warehouseLots(movements,date);
   const packs=people.map(person=>({persona:person.id,codicePacco:packageCode(person),items:[]}));
+  const groups=new Map();
+  people.forEach((person,index)=>{
+    const pack=packs[index];
+    if(!groups.has(pack.codicePacco))groups.set(pack.codicePacco,{code:pack.codicePacco,packs:[],weight:0});
+    const group=groups.get(pack.codicePacco);
+    group.packs.push(pack);
+    group.weight+=person.paccoSpeciale?Math.max(2,Number(person.nucleo)||2):1;
+  });
   for(const entry of reservations){
     for(const item of entry.items||[])takeLots(lots.get(item.articolo)||[],Math.max(0,Math.round(Number(item.qta)*1000)),item.lotto,item.scadenza);
   }
   for(const article of articles){
     const available=lots.get(article.id)||[];
     const total=available.reduce((sum,lot)=>sum+lot.balance,0);
-    const eligible=people.map((p,index)=>({index,weight:p.paccoSpeciale?Math.max(2,Number(p.nucleo)||2):1}))
-      .filter(({index})=>article.categoria!=='Infanzia'||people[index].paccoBambini);
+    const eligible=[...groups.values()].filter(group=>article.categoria!=='Infanzia'||['B','D'].includes(group.code));
     if(!total||!eligible.length)continue;
-    const unit=1/packageStep(article.unita);
-    const raw=total*unit/1000;
-    const count=Math.floor(raw*(100-reserve)/100+1e-8);
-    const weight=eligible.reduce((sum,p)=>sum+p.weight,0);
+    const step=Math.round(packageStep(article.unita)*1000);
+    const count=Math.floor(total*(100-reserve)/100/step+1e-8);
+    const weight=eligible.reduce((sum,group)=>sum+group.weight,0);
     let remaining=count;
-    for(const entry of eligible){
-      const share=count*entry.weight/weight;
-      entry.qty=Math.floor(share);entry.remainder=share-entry.qty;remaining-=entry.qty;
-    }
-    eligible.sort((a,b)=>b.remainder-a.remainder||b.weight-a.weight||a.index-b.index);
-    for(let i=0;i<remaining;i++)eligible[i].qty++;
-    for(const entry of eligible){
+    const shares=eligible.map(group=>{
+      const size=group.packs.length;
+      const share=count*group.weight/weight/size;
+      const qty=Math.floor(share);
+      remaining-=qty*size;
+      return {...group,size,qty,remainder:share-qty};
+    });
+    shares.sort((a,b)=>b.remainder-a.remainder||a.code.localeCompare(b.code));
+    for(const entry of shares){
+      if(entry.size<=remaining){
+        entry.qty++;
+        remaining-=entry.size;
+      }
       if(!entry.qty)continue;
-      packs[entry.index].items.push(...takeLots(available,Math.round(entry.qty*1000/unit))
-        .map(part=>({...part,articolo:article.id})));
+      for(const pack of entry.packs)
+        pack.items.push(...takeLots(available,entry.qty*step).map(part=>({...part,articolo:article.id})));
     }
   }
   return packs;

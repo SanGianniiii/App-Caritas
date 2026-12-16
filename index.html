@@ -60,7 +60,11 @@ header.top .who{font-size:.85em;text-align:right;line-height:1.2}
 header.top .btn{background:#fff;color:var(--red)}
 #burger{display:none;background:transparent;color:#fff;font-size:1.6em;padding:0 .3em}
 .layout{display:flex;min-height:calc(100% - 62px)}
-.pkg-heading{display:flex;align-items:center;gap:12px;margin:12px 0}
+.pkg-heading{text-align:center;margin:12px 0 20px}
+.pkg-heading .pkg-logo{display:block;width:104px;height:104px;object-fit:contain;margin:0 auto 8px}
+.pkg-heading strong{font-size:1.15rem}
+.pkg-counts{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:8px}
+.pkg-counts span{padding:4px 10px;border:1px solid var(--line);border-radius:8px;white-space:nowrap}
 nav.side{width:250px;background:#fff;border-right:1px solid var(--line);padding:10px 0;flex-shrink:0}
 nav.side .nav-group+.nav-group{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
 nav.side a{display:block;padding:.6em 1.1em;color:var(--ink);text-decoration:none;border-left:4px solid transparent;cursor:pointer}
@@ -621,12 +625,13 @@ function packageSections(summary){
     ...variant, code:group.variants.length>1?group.key+(index+1):group.key, group:group.key,
   })));
 }
-function distributionSummaryHTML(summary){
+function distributionSummaryHTML(summary,annullata=false){
   const sections=packageSections(summary);
   const table=items=>`<div class="tablewrap"><table><thead><tr><th>Bene</th><th>Quantità</th><th>Unità</th></tr></thead><tbody>${items.map(row=>`<tr><td>${esc(row.nome)}</td><td>${esc(asNumber(row.qta))}</td><td>${esc(unitText(row.unita))}</td></tr>`).join('')||'<tr><td colspan="3">Nessun bene assegnato</td></tr>'}</tbody></table></div>`;
-  return `<div class="pkg-heading">${logoTag('hlogo')}<div><strong>${summary.gruppi.reduce((sum,g)=>sum+g.n,0)} famiglie</strong><br>${summary.gruppi.map(g=>`${g.n} pacchi ${esc(g.key)}`).join(' · ')}</div></div>
-    <h4>Totale beni da preparare</h4>${table(summary.totali)}
-    <h4>Pacchi da preparare e consegnare</h4>
+  return `<div class="pkg-heading">${logoTag('pkg-logo')}<strong>${summary.gruppi.reduce((sum,g)=>sum+g.n,0)} famiglie</strong>
+    <div class="pkg-counts">${summary.gruppi.map(g=>`<span><b>${esc(g.key)}</b> · ${g.n} ${g.n===1?'pacco':'pacchi'}</span>`).join('')}</div></div>
+    <h4>${annullata?'Totale beni del piano originario':'Totale beni da preparare'}</h4>${table(summary.totali)}
+    <h4>${annullata?'Pacchi previsti nel piano originario':'Pacchi da preparare e consegnare'}</h4>
     <ul>${sections.map(v=>`<li><strong>${v.n} ${v.n===1?'pacco':'pacchi'} ${esc(v.code)}</strong> · ${esc(packageNames[v.group])}</li>`).join('')}</ul>
     <h4>Contenuto di un pacco per tipo</h4>
     ${sections.map(v=>`<details class="panel"><summary><b>Pacco ${esc(v.code)}</b> · ${esc(packageNames[v.group])}</summary>${table(v.items)}
@@ -671,8 +676,8 @@ async function distributionPdf(data,summary,share,annullata=false){
     const sections=packageSections(summary);
     line('Famiglie: '+summary.gruppi.reduce((sum,g)=>sum+g.n,0),{bold:true});
     line(summary.gruppi.map(g=>g.n+' pacchi '+g.key).join('   |   '));
-    heading('Totale beni da preparare');table(summary.totali);
-    heading('Pacchi da preparare e consegnare');
+    heading(annullata?'Totale beni del piano originario':'Totale beni da preparare');table(summary.totali);
+    heading(annullata?'Pacchi previsti nel piano originario':'Pacchi da preparare e consegnare');
     for(const v of sections)line(v.n+' '+(v.n===1?'pacco ':'pacchi ')+v.code+' - '+packageNames[v.group]);
     heading('Contenuto di un pacco per tipo');
     for(const group of summary.gruppi){
@@ -707,7 +712,7 @@ async function distributionPdf(data,summary,share,annullata=false){
     }
     const assignments=sections.filter(v=>v.famiglie?.some(Boolean));
     if(assignments.length){
-      heading('Pacco da consegnare per numero di scheda');
+      heading(annullata?'Assegnazioni del piano originario':'Pacco da consegnare per numero di scheda');
       for(const v of assignments)line(v.code+' - '+v.famiglie.filter(Boolean).sort().join(', '));
     }
     const filename=`Distribuzione-Caritas-${data}.pdf`;
@@ -760,7 +765,7 @@ async function generaMensile(){
 }
 function showStockSummary(plan){
   const view=modal(`<h3>Distribuzione del ${esc(fmt(plan.data))}${plan.annullata?' · Annullata':''}</h3>
-    ${distributionSummaryHTML(plan.summary)}
+    ${distributionSummaryHTML(plan.summary,plan.annullata)}
     <div class="toolbar"><button class="btn" data-pdf>Salva o stampa PDF</button><button class="btn ghost" data-share>Condividi PDF</button>
     ${isStaffAdmin()&&plan.id&&!plan.annullata?'<button class="btn danger" data-cancel-plan>Annulla distribuzione</button>':''}</div>`,true);
   $('[data-pdf]',view).onclick=()=>distributionPdf(plan.data,plan.summary,false,plan.annullata);
