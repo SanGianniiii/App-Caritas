@@ -61,6 +61,7 @@ header.top .btn{background:#fff;color:var(--red)}
 #burger{display:none;background:transparent;color:#fff;font-size:1.6em;padding:0 .3em}
 .layout{display:flex;min-height:calc(100% - 62px)}
 nav.side{width:250px;background:#fff;border-right:1px solid var(--line);padding:10px 0;flex-shrink:0}
+nav.side .nav-group+.nav-group{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
 nav.side a{display:block;padding:.6em 1.1em;color:var(--ink);text-decoration:none;border-left:4px solid transparent;cursor:pointer}
 nav.side a:hover{background:#fbf3e2}
 nav.side a.on{border-left-color:var(--red);background:#fbeeee;color:var(--red);font-weight:700}
@@ -256,7 +257,7 @@ const DB={
         resolve();softRefresh();
       },error=>{console.warn('configCaritas',error.code);resolve()}));
     }));
-    return Promise.all([...settingsLoads,...collections.filter(c=>(c!=='calendarioAppuntamenti'||can('calendario'))&&(c!=='schedeAssistiti'||can('persone'))).map(c=>new Promise(res=>{
+    return Promise.all([...settingsLoads,...collections.filter(c=>(c!=='richieste'||role()!=='frontoffice')&&(c!=='calendarioAppuntamenti'||can('calendario'))&&(c!=='schedeAssistiti'||can('persone'))).map(c=>new Promise(res=>{
     const ref=collection(fs,c);
     let source=ref;
     if(c==='disponibilitaVolontari'&&!isStaffAdmin()&&role()!=='parroco')source=can('calendarioOperatori')?
@@ -311,7 +312,7 @@ const ROLES={
 const MODS=[
   {id:'dashboard',l:'Cruscotto'},
   {id:'persone',l:'Persone e nuclei',secs:['persone']},
-  {id:'richieste',l:'Front Office – Richieste',secs:['richieste']},
+  {id:'richieste',l:'Richieste',secs:['richieste']},
   {id:'agenda',l:'Agenda appuntamenti',secs:['appuntamenti']},
   {id:'calendario',l:'Calendario appuntamenti'},
   {id:'calendarioOperatori',l:'Calendario operatori'},
@@ -333,6 +334,22 @@ const MODS=[
   {id:'audit',l:'Registro attività'},
   {id:'impostazioni',l:'Impostazioni e backup'}
 ];
+const managementMenuGroups=[
+  ['dashboard'],
+  ['persone','agenda','calendario','calendarioOperatori','disponibilita'],
+  ['colloqui','comunicazioni'],
+  ['magazzino','distribuzioni','inventario'],
+  ['volontari','formazione'],
+  ['donatori','eventi'],
+  ['rete','equipe','report'],
+  ['utenti','audit','impostazioni']
+];
+function renderMenu(groups){
+  return groups.map(ids=>ids.filter(can).map(id=>{
+    const item=MODS.find(m=>m.id===id);
+    return `<a data-m="${id}">${esc(item.l)}</a>`;
+  }).join('')).filter(Boolean).map(links=>`<div class="nav-group">${links}</div>`).join('');
+}
 const userRoles=u=>Array.isArray(u?.ruoli)&&u.ruoli.includes(u.ruolo)?u.ruoli:[u?.ruolo].filter(Boolean);
 let activeRole='';
 const role=()=>userRoles(Auth.user).includes(activeRole)?activeRole:Auth.user?.ruolo||'';
@@ -1338,7 +1355,7 @@ function boot(){
   $('#bout').onclick=async()=>{try{await Auth.logout()}catch(e){werr(e)}};
   $('#bpw').onclick=()=>showChangePw(false);
   const nav=$('#nav');
-  nav.innerHTML=MODS.filter(m=>can(m.id)).map(m=>`<a data-m="${m.id}">${esc(m.l)}</a>`).join('');
+  nav.innerHTML=renderMenu(isStaffAdmin()?managementMenuGroups:[MODS.map(m=>m.id)]);
   nav.onclick=e=>{const a=e.target.closest('a');if(!a)return;state.mod=a.dataset.m;state.inv=null;nav.classList.remove('open');refresh()};
   refresh();
 }
