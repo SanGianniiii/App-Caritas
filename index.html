@@ -445,7 +445,7 @@ const S={
   actions:[{l:'Segna consegnata',show:r=>r.esito==='Pianificata',fn:id=>finishPackage(id,'Consegnata')},
            {l:'Mancato ritiro',show:r=>r.esito==='Pianificata',fn:id=>finishPackage(id,'Mancato ritiro')}],
   noDeleteIf:r=>r.scaricato,noEditIf:r=>r.scaricato,
-  buttons:[{l:'Genera distribuzione mensile ordinaria',show:canGeneratePackages,fn:generaMensile},
+  buttons:[{l:'Genera distribuzione mensile ordinaria',show:()=>canGeneratePackages(),fn:generaMensile},
     {l:'Riepiloghi e PDF',ro:true,fn:storedPackageSummaries}]},
  volontari:{title:'Anagrafica volontari e operatori',sing:'volontario',sort:'cognome',asc:1,
   fields:[F('cognome','Cognome','text',{req:1,list:1}),F('nome','Nome','text',{req:1,list:1}),F('telefono','Telefono','tel',{list:1}),F('email','Email','email',{list:1}),F('mansione','Mansione','select',{o:['Front Office','Magazzino','Specializzazione','Altro'],list:1}),F('specializzazione','Specializzazione (es. idraulico, medico, assicuratore)','text',{list:1}),F('stato','Stato','select',{o:OPT.volstato,def:'Attivo',list:1}),F('dataInizio','Inizio servizio','date',{list:1}),
