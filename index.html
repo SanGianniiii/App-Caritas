@@ -60,6 +60,7 @@ header.top .who{font-size:.85em;text-align:right;line-height:1.2}
 header.top .btn{background:#fff;color:var(--red)}
 #burger{display:none;background:transparent;color:#fff;font-size:1.6em;padding:0 .3em}
 .layout{display:flex;min-height:calc(100% - 62px)}
+.pkg-heading{display:flex;align-items:center;gap:12px;margin:12px 0}
 nav.side{width:250px;background:#fff;border-right:1px solid var(--line);padding:10px 0;flex-shrink:0}
 nav.side .nav-group+.nav-group{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
 nav.side a{display:block;padding:.6em 1.1em;color:var(--ink);text-decoration:none;border-left:4px solid transparent;cursor:pointer}
@@ -110,7 +111,7 @@ ul.tl li b{color:var(--red)}
 .chk input{width:auto}
 .mchk{display:flex;flex-wrap:wrap;gap:4px 14px;max-height:150px;overflow:auto;border:1px solid #d9cbb2;border-radius:8px;padding:8px}
 .mchk label{display:flex;gap:5px;align-items:center;color:var(--ink);font-weight:500;margin:0}.mchk input{width:auto}
-.irow{display:flex;gap:6px;margin-bottom:6px}.irow select{flex:3}.irow input{flex:1}
+.irow{display:flex;gap:6px;margin-bottom:6px}.irow select{flex:3}.irow input{flex:1;min-width:0}.irow .i-unit{align-self:center;white-space:nowrap}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:.6em 1.2em;border-radius:8px;z-index:99;opacity:0;transition:.25s;pointer-events:none}
 #toast.show{opacity:1}
 @media(max-width:820px){
@@ -181,7 +182,7 @@ button.kpi span,button.kpi strong{display:block}
 <script type="module">
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider,sendPasswordResetEmail,deleteUser} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js";
-import {allocateDelivery,planPackages,packageNames} from "./magazzino.mjs";
+import {allocateDelivery,planPackages,packageNames,packageStep} from "./magazzino.mjs";
 import {initializeFirestore,memoryLocalCache,collection,doc,setDoc,deleteDoc,getDoc,getDocFromServer,getDocsFromServer,query,where,or,limit,runTransaction,writeBatch,onSnapshot} from "https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js";
 import {firstSlot,romeNow,slotsOverlap} from "./agenda.mjs";
 import {monthDays,shiftMonth,liturgy} from "./calendario.mjs";
@@ -282,7 +283,7 @@ const Auth={user:null,msg:'',
   logout(){Audit.log('logout','utenti',this.user&&this.user.id);return signOut(fbAuth)}
 };
 onAuthStateChanged(fbAuth,async u=>{
-  if(!u){Auth.user=null;activeRole='';DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.calendarMonth='';state.operatorCalendarMonth='';state.availabilityType='';state.availabilityStatus='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
+  if(!u){Auth.user=null;activeRole='';DB.stop();$$('.overlay').forEach(overlay=>overlay.remove());state.agendaPersona='';state.agendaStato='';state.q.appuntamentiFiltro='';state.calendarMonth='';state.operatorCalendarMonth='';state.availabilityType='';state.availabilityStatus='';showLogin();if(Auth.msg){$('#e').textContent=Auth.msg;Auth.msg=''}return}
   try{
     const s=await getDoc(doc(fs,'utenti',u.uid));
     if(!s.exists()||s.data().attivo===false){Auth.msg="Account non abilitato. Contatta l'amministratore.";await signOut(fbAuth);return}
@@ -459,7 +460,7 @@ const S={
   before(o,old){if(old&&old.scaricato)return'Distribuzione già consegnata: non modificabile.';if(o.tipo==='Straordinaria'&&!String(o.motivazione||'').trim())return'La distribuzione straordinaria richiede una motivazione.';},
   actions:[{l:'Segna consegnata',show:r=>r.esito==='Pianificata',fn:id=>finishPackage(id,'Consegnata')},
            {l:'Mancato ritiro',show:r=>r.esito==='Pianificata',fn:id=>finishPackage(id,'Mancato ritiro')}],
-  noDeleteIf:r=>r.scaricato,noEditIf:r=>r.scaricato,
+  noDeleteIf:r=>r.scaricato||!!r.piano,noEditIf:r=>r.scaricato||r.esito==='Annullata',
   buttons:[{l:'Genera distribuzione mensile ordinaria',show:()=>canGeneratePackages(),fn:generaMensile},
     {l:'Riepiloghi e PDF',ro:true,fn:storedPackageSummaries}]},
  volontari:{title:'Anagrafica volontari e operatori',sing:'volontario',sort:'cognome',asc:1,
@@ -556,7 +557,13 @@ async function savePackage(id,patch){
     const stamp=await tx.get(stockVersionRef()),snapshot=await tx.get(ref);
     const previous=snapshot.data();
     if(id&&!previous)return {error:'Distribuzione non disponibile.'};
-    if(previous?.scaricato)return {error:'Distribuzione già consegnata.'};
+    if(previous?.scaricato||previous?.esito==='Annullata')return {error:'Il pacco è già stato consegnato o annullato.'};
+    if(patch.esito==='Annullata')return {error:'Per annullare il piano usa Riepiloghi e PDF.'};
+    if(patch.items){
+      for(const row of packageSummary([{items:patch.items}],DB.all('articoli')).totali){
+        if(!Number.isInteger(row.qta/packageStep(row.unita)))return {error:row.nome+(packageStep(row.unita)===0.5?': usa quantità intere o mezze unità.':': usa quantità intere.')};
+      }
+    }
     const next={...previous,...patch,id:ref.id};
     if(next.esito==='Consegnata'){
       if(!next.items?.length)return {error:'Aggiungi almeno un bene al pacco.'};
@@ -594,25 +601,38 @@ function packageSummary(packs,articles){
     return [...quantities.entries()].sort(([a],[b])=>a.localeCompare(b))
       .map(([id,qta])=>({id,nome:lookup.get(id)?.nome||id,unita:lookup.get(id)?.unita||'',qta}));
   }
-  return {totali:totals(packs.flatMap(p=>p.items)),gruppi:Object.keys(packageNames).map(key=>{
+  return {totali:totals(packs.flatMap(p=>p.items||[])),gruppi:Object.keys(packageNames).map(key=>{
     const members=packs.filter(p=>p.codicePacco===key);
     const variants=new Map();
     for(const pack of members){
-      const items=totals(pack.items);
+      const items=totals(pack.items||[]);
       const signature=JSON.stringify(items);
-      if(!variants.has(signature))variants.set(signature,{items,n:0});
-      variants.get(signature).n++;
+      if(!variants.has(signature))variants.set(signature,{items,n:0,famiglie:[]});
+      const variant=variants.get(signature);
+      variant.n++;
+      variant.famiglie.push(DB.get('persone',pack.persona)?.codiceScheda||'');
     }
     return {key,n:members.length,variants:[...variants.values()]};
   })};
 }
-function summaryText(summary){
-  const items=rows=>rows.map(i=>i.nome+' '+asNumber(i.qta)+(i.unita?' '+i.unita:'')).join(', ')||'Nessun bene';
-  return [`Famiglie: ${summary.gruppi.reduce((sum,g)=>sum+g.n,0)}`,
-    'Totale beni: '+items(summary.totali),
-    ...summary.gruppi.flatMap(g=>[`${g.key} · ${packageNames[g.key]} · ${g.n} pacchi`,...g.variants.map(v=>`${v.n} pacchi: ${items(v.items)}`)])];
+const unitText=unit=>({pz:'pezzi',lt:'litri',l:'litri',kg:'kg',confezioni:'confezioni'})[unit]||unit||'—';
+function packageSections(summary){
+  return summary.gruppi.flatMap(group=>group.variants.map((variant,index)=>({
+    ...variant, code:group.variants.length>1?group.key+(index+1):group.key, group:group.key,
+  })));
 }
-async function distributionPdf(data,summary,share){
+function distributionSummaryHTML(summary){
+  const sections=packageSections(summary);
+  const table=items=>`<div class="tablewrap"><table><thead><tr><th>Bene</th><th>Quantità</th><th>Unità</th></tr></thead><tbody>${items.map(row=>`<tr><td>${esc(row.nome)}</td><td>${esc(asNumber(row.qta))}</td><td>${esc(unitText(row.unita))}</td></tr>`).join('')||'<tr><td colspan="3">Nessun bene assegnato</td></tr>'}</tbody></table></div>`;
+  return `<div class="pkg-heading">${logoTag('hlogo')}<div><strong>${summary.gruppi.reduce((sum,g)=>sum+g.n,0)} famiglie</strong><br>${summary.gruppi.map(g=>`${g.n} pacchi ${esc(g.key)}`).join(' · ')}</div></div>
+    <h4>Totale beni da preparare</h4>${table(summary.totali)}
+    <h4>Pacchi da preparare e consegnare</h4>
+    <ul>${sections.map(v=>`<li><strong>${v.n} ${v.n===1?'pacco':'pacchi'} ${esc(v.code)}</strong> · ${esc(packageNames[v.group])}</li>`).join('')}</ul>
+    <h4>Contenuto di un pacco per tipo</h4>
+    ${sections.map(v=>`<details class="panel"><summary><b>Pacco ${esc(v.code)}</b> · ${esc(packageNames[v.group])}</summary>${table(v.items)}
+    ${v.famiglie?.some(Boolean)?`<p>Schede famiglia · ${esc(v.famiglie.filter(Boolean).sort().join(', '))}</p>`:''}</details>`).join('')}`;
+}
+async function distributionPdf(data,summary,share,annullata=false){
   try{
     if(!globalThis.jspdf?.jsPDF)await new Promise((resolve,reject)=>{
       const script=document.createElement('script');script.src='./vendor/jspdf.umd.min.js';script.onload=resolve;script.onerror=reject;document.head.append(script);
@@ -620,11 +640,75 @@ async function distributionPdf(data,summary,share){
     const report=new globalThis.jspdf.jsPDF({format:'a4'});
     await addPdfLogo(report);
     report.setFontSize(15);report.text('Distribuzione mensile Caritas',15,18);
-    report.setFontSize(11);report.text(fmt(data),15,27);
+    report.setFontSize(11);report.text(fmt(data)+(annullata?' - Piano annullato':''),15,27);
     let y=43;
-    for(const line of summaryText(summary))for(const row of report.splitTextToSize(line,180)){
-      if(y>279){report.addPage();y=18}
-      report.text(row,15,y);y+=6;
+    function space(height){
+      if(y+height>281){report.addPage();y=17}
+    }
+    function line(text,{bold=false,width=180}={}){
+      report.setFont('helvetica',bold?'bold':'normal');report.setFontSize(10);
+      for(const row of report.splitTextToSize(text,width)){space(5);report.text(row,15,y);y+=5}
+    }
+    function heading(text){space(15);y+=4;line(text,{bold:true});}
+    function header(){
+      report.setFillColor(246,236,231);report.rect(15,y-4,180,6,'F');
+      report.setFont('helvetica','bold');
+      report.text('Bene',17,y);report.text('Quantità',140,y);report.text('Unità',164,y);y+=7;
+    }
+    function table(rows){
+      space(13);header();
+      if(!rows.length)line('Nessun bene assegnato');
+      for(const row of rows){
+        report.setFont('helvetica','normal');
+        const name=report.splitTextToSize(row.nome,116);
+        const height=Math.max(6,name.length*5+1);
+        if(y+height>281){space(height);header();report.setFont('helvetica','normal')}
+        report.text(name,17,y,{lineHeightFactor:1.4});
+        report.text(String(asNumber(row.qta)),140,y);report.text(unitText(row.unita),164,y);
+        y+=height;
+      }
+    }
+    const sections=packageSections(summary);
+    line('Famiglie: '+summary.gruppi.reduce((sum,g)=>sum+g.n,0),{bold:true});
+    line(summary.gruppi.map(g=>g.n+' pacchi '+g.key).join('   |   '));
+    heading('Totale beni da preparare');table(summary.totali);
+    heading('Pacchi da preparare e consegnare');
+    for(const v of sections)line(v.n+' '+(v.n===1?'pacco ':'pacchi ')+v.code+' - '+packageNames[v.group]);
+    heading('Contenuto di un pacco per tipo');
+    for(const group of summary.gruppi){
+      const variants=sections.filter(v=>v.group===group.key);
+      for(let offset=0;offset<variants.length;offset+=5){
+        const columns=variants.slice(offset,offset+5);
+        const items=[...new Map(columns.flatMap(v=>v.items).map(row=>[row.id,row])).values()]
+          .sort((a,b)=>a.nome.localeCompare(b.nome,'it'));
+        space(25);heading('Pacco '+group.key+' - '+packageNames[group.key]);
+        function recipeHeader(){
+          report.setFont('helvetica','bold');
+          report.setFillColor(246,236,231);report.rect(15,y-4,180,6,'F');
+          report.text('Bene',17,y);report.text('Unità',90,y);
+          columns.forEach((v,i)=>report.text(v.code,115+i*16,y));
+          y+=7;
+        }
+        recipeHeader();
+        for(const row of items){
+          report.setFont('helvetica','normal');
+          const name=report.splitTextToSize(row.nome,69);
+          const height=Math.max(5,name.length*5);
+          if(y+height>281){space(height);recipeHeader();report.setFont('helvetica','normal')}
+          report.text(name,17,y,{lineHeightFactor:1.4});
+          report.text(unitText(row.unita),90,y);
+          columns.forEach((v,i)=>{
+            const item=v.items.find(part=>part.id===row.id);
+            report.text(item?String(asNumber(item.qta)):'-',115+i*16,y);
+          });
+          y+=height;
+        }
+      }
+    }
+    const assignments=sections.filter(v=>v.famiglie?.some(Boolean));
+    if(assignments.length){
+      heading('Pacco da consegnare per numero di scheda');
+      for(const v of assignments)line(v.code+' - '+v.famiglie.filter(Boolean).sort().join(', '));
     }
     const filename=`Distribuzione-Caritas-${data}.pdf`;
     const file=new File([report.output('blob')],filename,{type:'application/pdf'});
@@ -642,9 +726,9 @@ async function generaMensile(){
       const [people,articles,movements,distributions,settings,existing]=await Promise.all([
         stockRows('persone'),stockRows('articoli'),stockRows('movimenti'),stockRows('distribuzioni'),getDocFromServer(stockSettingsRef()),getDocFromServer(monthly),
       ]);
-      if(existing.exists()){showStockSummary(existing.data());return}
+      if(existing.exists()&&!existing.data().annullata){showStockSummary({...existing.data(),id:monthly.id});return}
       if(!isStaffAdmin()&&!settings.data()?.operatori)return 'Generazione riservata ad admin e coordinatore.';
-      const taken=new Set(distributions.filter(d=>d.tipo==='Ordinaria'&&d.data?.slice(0,7)===data.slice(0,7)).map(d=>d.persona));
+      const taken=new Set(distributions.filter(d=>d.tipo==='Ordinaria'&&d.esito!=='Annullata'&&d.data?.slice(0,7)===data.slice(0,7)).map(d=>d.persona));
       const eligible=people.filter(p=>isActivePerson(p)&&p.paccoAlimentare===true&&p.statoPratica!=='Chiusa'&&!taken.has(p.id));
       if(!eligible.length)return 'Nessuna famiglia attiva con pacco alimentare da pianificare per questo mese.';
       const packs=planPackages({people:eligible,articles,movements,reservations:distributions.filter(d=>d.esito==='Pianificata'),date:data,reserve:settings.data()?.riserva||0});
@@ -652,41 +736,69 @@ async function generaMensile(){
       if(packs.length>480)return 'Questo piano supera 480 famiglie, il limite per il salvataggio in un’unica operazione.';
       const summary=packageSummary(packs,articles);
       const preview=modal(`<h3>Riepilogo distribuzione del ${esc(fmt(data))}</h3>
-        ${summaryText(summary).map(line=>`<p>${esc(line)}</p>`).join('')}
+        ${distributionSummaryHTML(summary)}
         <button class="btn" data-save-plan>Conferma e genera i pacchi</button>`,true);
       $('[data-save-plan]',preview).onclick=async e=>{
         const button=e.currentTarget;button.disabled=true;
         try{
           const saved=await runTransaction(fs,async tx=>{
             const current=await tx.get(stockVersionRef()),month=await tx.get(monthly),currentSettings=await tx.get(stockSettingsRef());
-            if(month.exists()||(current.data()?.revisione||0)!==(stamp.data()?.revisione||0)||
+            if((month.exists()&&!month.data().annullata)||(current.data()?.revisione||0)!==(stamp.data()?.revisione||0)||
               JSON.stringify(currentSettings.data()||{})!==JSON.stringify(settings.data()||{}))return false;
             for(const p of packs){
-              const id=monthly.id+'_'+p.persona;
+              const id=monthly.id+'_'+((current.data()?.revisione||0)+1)+'_'+p.persona;
               tx.set(doc(fs,'distribuzioni',id),{...p,id,data,tipo:'Ordinaria',esito:'Pianificata',piano:monthly.id,operatore:Auth.user.id});
             }
-            tx.set(monthly,{data,summary,creatoDa:Auth.user.id});
+            tx.set(monthly,{data,summary,creatoDa:Auth.user.id,generazione:(current.data()?.revisione||0)+1});
             addStockVersion(tx,current);return true;
           });
           if(!saved){toast('Il piano o le scorte sono cambiati. Riapri la generazione.');return}
-          preview.remove();showStockSummary({data,summary});Audit.log('genera piano','distribuzioni',monthly.id);refresh();
+          preview.remove();showStockSummary({data,summary,id:monthly.id,generazione:(stamp.data()?.revisione||0)+1});Audit.log('genera piano','distribuzioni',monthly.id);refresh();
         }catch(error){werr(error)}finally{button.disabled=false}
       };
     }});
 }
 function showStockSummary(plan){
-  const view=modal(`<h3>Distribuzione del ${esc(fmt(plan.data))}</h3>
-    ${summaryText(plan.summary).map(line=>`<p>${esc(line)}</p>`).join('')}
-    <div class="toolbar"><button class="btn" data-pdf>Salva o stampa PDF</button><button class="btn ghost" data-share>Condividi PDF</button></div>`,true);
-  $('[data-pdf]',view).onclick=()=>distributionPdf(plan.data,plan.summary,false);
-  $('[data-share]',view).onclick=()=>distributionPdf(plan.data,plan.summary,true);
+  const view=modal(`<h3>Distribuzione del ${esc(fmt(plan.data))}${plan.annullata?' · Annullata':''}</h3>
+    ${distributionSummaryHTML(plan.summary)}
+    <div class="toolbar"><button class="btn" data-pdf>Salva o stampa PDF</button><button class="btn ghost" data-share>Condividi PDF</button>
+    ${isStaffAdmin()&&plan.id&&!plan.annullata?'<button class="btn danger" data-cancel-plan>Annulla distribuzione</button>':''}</div>`,true);
+  $('[data-pdf]',view).onclick=()=>distributionPdf(plan.data,plan.summary,false,plan.annullata);
+  $('[data-share]',view).onclick=()=>distributionPdf(plan.data,plan.summary,true,plan.annullata);
+  const cancel=$('[data-cancel-plan]',view);
+  if(cancel)cancel.onclick=()=>cancelDistributionPlan(plan,view,cancel);
+}
+async function cancelDistributionPlan(plan,view,button){
+  if(!isStaffAdmin()||button.disabled)return;
+  if(!await UI.confirm('I pacchi ancora da consegnare saranno annullati e torneranno disponibili per un nuovo piano. Le consegne già registrate rimangono nello storico.',{title:'Annulla distribuzione',ok:'Annulla distribuzione',danger:true}))return;
+  button.disabled=true;
+  const ref=doc(fs,'pianiDistribuzione',plan.id);
+  try{
+    const done=await runTransaction(fs,async tx=>{
+      const stamp=await tx.get(stockVersionRef()), saved=await tx.get(ref);
+      if(!saved.exists()||saved.data().annullata||saved.data().generazione!==plan.generazione)return false;
+      const snapshot=await getDocsFromServer(query(collection(fs,'distribuzioni'),where('piano','==',plan.id)));
+      for(const pack of snapshot.docs){
+        if(pack.data().esito==='Pianificata'&&!pack.data().scaricato)tx.update(pack.ref,{esito:'Annullata'});
+      }
+      tx.update(ref,{annullata:true,annullatoIl:new Date().toISOString(),annullatoDa:Auth.user.username});
+      addStockVersion(tx,stamp);
+      return true;
+    });
+    if(!done){toast('La distribuzione è cambiata. Riapri il riepilogo.');return}
+    const current=DB.get('pianiDistribuzione',plan.id);
+    if(current)current.annullata=true;
+    for(const pack of DB.all('distribuzioni'))
+      if(pack.piano===plan.id&&pack.esito==='Pianificata'&&!pack.scaricato)pack.esito='Annullata';
+    view.remove();Audit.log('annulla piano','distribuzioni',plan.id);refresh();toast('Distribuzione annullata');
+  }catch(error){werr(error)}finally{button.disabled=false}
 }
 function storedPackageSummaries(){
   const plans=DB.all('pianiDistribuzione').slice().sort((a,b)=>b.data.localeCompare(a.data));
-  const view=modal(`<h3>Riepiloghi distribuzioni</h3><div class="calendar-list">${plans.map(plan=>`<button class="btn ghost" data-plan="${esc(plan.id)}">${esc(fmt(plan.data))}</button>`).join('')||'<p>Nessun piano registrato.</p>'}</div>`);
+  const view=modal(`<h3>Riepiloghi distribuzioni</h3><div class="calendar-list">${plans.map(plan=>`<button class="btn ghost" data-plan="${esc(plan.id)}">${esc(fmt(plan.data))}${plan.annullata?' · Annullata':''}</button>`).join('')||'<p>Nessun piano registrato.</p>'}</div>`);
   $$('[data-plan]',view).forEach(button=>button.onclick=()=>{view.remove();const plan=plans.find(p=>p.id===button.dataset.plan);
-    const packs=DB.all('distribuzioni').filter(row=>row.piano===plan.id);
-    showStockSummary({...plan,summary:packs.length?packageSummary(packs,DB.all('articoli')):plan.summary})});
+    const packs=DB.all('distribuzioni').filter(row=>row.piano===plan.id&&row.esito!=='Annullata');
+    showStockSummary({...plan,summary:!plan.annullata&&packs.length?packageSummary(packs,DB.all('articoli')):plan.summary})});
 }
 
 function showIncomingDonations(host){
@@ -752,12 +864,26 @@ function fieldHTML(f,v){
 }
 function addItemRow(box,it){
   const r=document.createElement('div');r.className='irow';
-  r.dataset.original=it?.articolo||'';r.dataset.lotto=it?.lotto||'';r.dataset.scadenza=it?.scadenza||'';
-  r.innerHTML=`<select class="i-art"><option value="">— bene —</option>${refOptions('articoli').map(o=>`<option value="${o.id}"${it&&it.articolo===o.id?' selected':''}>${esc(o.l)} (disp. ${giacenza(o.id)})</option>`).join('')}</select><input class="i-qta" type="number" min="0" step="any" placeholder="Qtà" value="${it?esc(it.qta):''}"><button type="button" class="btn small ghost">×</button>`;
+  r.dataset.original=it?.articolo||'';r.itemParts=it?.parts||[];r.originalQuantity=it?.qta;
+  r.innerHTML=`<select class="i-art"><option value="">— bene —</option>${refOptions('articoli').map(o=>`<option value="${o.id}"${it&&it.articolo===o.id?' selected':''}>${esc(o.l)} (${esc(unitText(DB.get('articoli',o.id)?.unita))} · disp. ${giacenza(o.id)})</option>`).join('')}</select><input class="i-qta" type="number" min="0" step="any" placeholder="Qtà" value="${it?esc(it.qta):''}"><small class="i-unit"></small><button type="button" class="btn small ghost">×</button>`;
+  const article=$('.i-art',r), quantity=$('.i-qta',r);
+  const updateUnit=()=>{
+    const unit=DB.get('articoli',article.value)?.unita;
+    $('.i-unit',r).textContent=article.value?unitText(unit):'';
+    quantity.setAttribute('aria-label',article.value?'Quantità in '+unitText(unit):'Quantità');
+    const step=packageStep(unit);
+    quantity.step=Number.isInteger(Number(quantity.value)/step)?String(step):'any';
+  };
+  article.onchange=updateUnit;quantity.oninput=updateUnit;updateUnit();
   $('button',r).onclick=()=>r.remove();box.appendChild(r);
 }
 function initItems(form,values){
-  $$('.items',form).forEach(box=>{const k=box.id.slice(2);(values&&values[k]||[]).forEach(it=>addItemRow(box,it));const add=box.parentElement.querySelector('[data-additem]');if(add)add.onclick=()=>addItemRow(box)});
+  $$('.items',form).forEach(box=>{const k=box.id.slice(2);const grouped=new Map();
+    for(const item of values?.[k]||[]){
+      if(!grouped.has(item.articolo))grouped.set(item.articolo,{articolo:item.articolo,qta:0,parts:[]});
+      const group=grouped.get(item.articolo);group.qta=Math.round((group.qta+Number(item.qta))*1000)/1000;group.parts.push(item);
+    }
+    grouped.forEach(item=>addItemRow(box,item));const add=box.parentElement.querySelector('[data-additem]');if(add)add.onclick=()=>addItemRow(box)});
 }
 function readForm(fields,form){
   const o={};
@@ -765,7 +891,12 @@ function readForm(fields,form){
     const el=$('#f_'+f.k,form);if(!el)continue;
     if(f.t==='check')o[f.k]=el.checked;
     else if(f.t==='multiref')o[f.k]=$$('input:checked',el).map(i=>i.value);
-    else if(f.t==='items')o[f.k]=$$('.irow',el).map(r=>({articolo:$('.i-art',r).value,qta:+$('.i-qta',r).value||0,...(r.dataset.original===$('.i-art',r).value?{lotto:r.dataset.lotto,scadenza:r.dataset.scadenza}:{})})).filter(i=>i.articolo&&i.qta>0);
+    else if(f.t==='items')o[f.k]=$$('.irow',el).flatMap(r=>{
+      const articolo=$('.i-art',r).value,qta=Number($('.i-qta',r).value);
+      if(!articolo||qta<=0)return [];
+      if(r.dataset.original===articolo&&r.originalQuantity===qta)return r.itemParts;
+      return [{articolo,qta}];
+    });
     else if(f.t==='number')o[f.k]=el.value===''?'':+el.value;
     else o[f.k]=el.value.trim();
   }
@@ -930,6 +1061,7 @@ function renderSection(host,coll,ro){
       if(coll==='persone')rows=rows.filter(r=>personStatus(r)===selected.value);
       if(coll==='colloqui')rows=rows.filter(r=>r.persona===selected.value);
       if(coll==='movimenti')rows=rows.filter(r=>r.tipo===selected.value);
+      if(coll==='appuntamenti')rows=rows.filter(r=>r.stato===selected.value);
     }
     const k=sc.sort;rows.sort((a,b)=>{const c=String(a[k]||(k==='scadenza'?'9999':'')).localeCompare(String(b[k]||(k==='scadenza'?'9999':'')),'it');return sc.asc?c:-c});
     if(q)rows=rows.filter(r=>[r.codiceScheda,...fields.map(f=>cell(f,r).replace(/<[^>]*>/g,''))].join(' ').toLowerCase().includes(q));
@@ -945,8 +1077,9 @@ function renderSection(host,coll,ro){
   if(coll==='persone')filter.innerHTML='<option value="">Tutti gli stati</option>'+Object.entries(personStatusLabels).map(([v,l])=>`<option value="${v}">${l}</option>`).join('');
   if(coll==='colloqui')filter.innerHTML='<option value="">Tutte le persone</option>'+refOptions('persone').map(r=>`<option value="${esc(r.id)}">${esc(r.l)}</option>`).join('');
   if(coll==='movimenti')filter.innerHTML='<option value="">Tutti i tipi di movimento</option>'+OPT.movtipo.map(v=>`<option>${v}</option>`).join('');
+  if(coll==='appuntamenti')filter.innerHTML=appointmentStatusOptions();
   if(filter.options.length){
-    filter.setAttribute('aria-label',coll==='colloqui'?'Filtra per persona':coll==='persone'?'Stato anagrafico':'Tipo movimento');
+    filter.setAttribute('aria-label',coll==='colloqui'?'Filtra per persona':coll==='persone'?'Stato anagrafico':coll==='appuntamenti'?'Stato appuntamento':'Tipo movimento');
     inp.after(filter);filter.value=state.q[coll+'Filtro']||'';
     filter.onchange=()=>{state.q[coll+'Filtro']=filter.value;draw()};
   }
@@ -1769,13 +1902,19 @@ async function cancelAppointment(id,after){
   }catch(error){werr(error)}
 }
 
+function appointmentStatusOptions(current=''){
+  return '<option value="">Tutti gli stati</option>'+OPT.appstato.map(status=>
+    `<option value="${esc(status)}"${current===status?' selected':''}>${esc(status)}</option>`).join('');
+}
 function renderAgenda(host){
   const listening=role()==='ascolto';
   const filter=state.agendaPersona||'';
-  const entries=DB.all('appuntamenti').filter(a=>(!listening||a.operatore===Auth.user.id)&&(!filter||a.persona===filter))
+  const status=state.agendaStato||'';
+  const entries=DB.all('appuntamenti').filter(a=>(!listening||a.operatore===Auth.user.id)&&(!filter||a.persona===filter)&&(!status||a.stato===status))
     .sort((a,b)=>(b.data+(b.ora||'')).localeCompare(a.data+(a.ora||'')));
   host.innerHTML=`<h2>Agenda appuntamenti</h2><div class="toolbar"><button class="btn" data-add>Nuovo appuntamento</button>
-    ${fieldHTML(F('agendaFiltro','Appuntamenti della persona','ref',{ref:'persone'}),filter)}</div>
+    ${fieldHTML(F('agendaFiltro','Appuntamenti della persona','ref',{ref:'persone'}),filter)}
+    <div><label for="agenda-status">Stato appuntamento</label><select id="agenda-status">${appointmentStatusOptions(status)}</select></div></div>
     ${front()&&!filter?'<p>Seleziona una persona per vedere i suoi appuntamenti.</p>':`<div class="tablewrap"><table><thead><tr><th>Persona</th><th>Data e ora</th><th>Operatore</th><th>Stato</th><th>Azioni</th></tr></thead><tbody>
     ${entries.map(a=>`<tr><td>${esc(label('persone',a.persona))}</td><td>${esc(fmt(a.data))} ${esc(a.ora)}</td><td>${esc(a.volontario?label('volontari',a.volontario):label('utenti',a.operatore))}${a.categoria?` · ${esc(a.categoria)}`:''}</td><td>${esc(a.stato)}</td>
     <td class="acts">${listening?`<button class="btn small ghost" data-manage="${esc(a.id)}">Gestisci</button>`:`<button class="btn small ghost" data-edit-agenda="${esc(a.id)}">Modifica</button>
@@ -1783,6 +1922,7 @@ function renderAgenda(host){
     ${appointmentPending(a)?`<button class="btn small danger" data-cancel-agenda="${esc(a.id)}">Annulla</button>`:''}`}</td></tr>`).join('')||'<tr><td colspan="5">Nessun appuntamento</td></tr>'}</tbody></table></div>`}`;
   $('[data-add]',host).onclick=()=>openScheduler({persona:filter||undefined});
   $('#f_agendaFiltro',host).onchange=e=>{state.agendaPersona=e.target.value;renderAgenda(host)};
+  $('#agenda-status',host).onchange=e=>{state.agendaStato=e.target.value;renderAgenda(host)};
   $$('[data-manage]',host).forEach(b=>b.onclick=()=>openListeningAppointment(b.dataset.manage));
   $$('[data-remind-agenda]',host).forEach(b=>b.onclick=()=>openReminder(DB.get('appuntamenti',b.dataset.remindAgenda)));
   $$('[data-edit-agenda]',host).forEach(b=>b.onclick=()=>openRecord('appuntamenti',b.dataset.editAgenda,null,a=>{state.agendaPersona=a.persona}));

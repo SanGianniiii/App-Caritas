@@ -1,4 +1,4 @@
-const precision = article => ['pz', 'confezioni'].includes(article?.unita) ? 1 : 1000;
+export const packageStep = unit => ['kg','lt','l'].includes(unit) ? 0.5 : 1;
 const lotOrder = (a,b) => (a.scadenza||'9999').localeCompare(b.scadenza||'9999') || a.lotto.localeCompare(b.lotto);
 export const packageNames = {A:'Ordinario',B:'Ordinario + infanzia',C:'Speciale',D:'Speciale + infanzia'};
 export const packageCode = person => person.paccoSpeciale ? (person.paccoBambini?'D':'C') : (person.paccoBambini?'B':'A');
@@ -90,7 +90,7 @@ export function planPackages({people,articles,movements,reservations,date,reserv
     const eligible=people.map((p,index)=>({index,weight:p.paccoSpeciale?Math.max(2,Number(p.nucleo)||2):1}))
       .filter(({index})=>article.categoria!=='Infanzia'||people[index].paccoBambini);
     if(!total||!eligible.length)continue;
-    const unit=precision(article);
+    const unit=1/packageStep(article.unita);
     const raw=total*unit/1000;
     const count=Math.floor(raw*(100-reserve)/100+1e-8);
     const weight=eligible.reduce((sum,p)=>sum+p.weight,0);
