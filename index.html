@@ -1499,7 +1499,7 @@ function logoFail(img){const i=(+img.dataset.i||0)+1;if(i<LOGOS.length){img.data
 const logoTag=cls=>`<img class="${cls}" alt="Caritas San Giovanni Apostolo" data-i="0" src="${LOGOS[0]}" onerror="logoFail(this)">`;
 
 function showLogin(){
-  $('#app').innerHTML=`<div class="loginwrap"><form class="card" id="lf" autocomplete="off">${logoTag('logo')}<h1>App Caritas</h1><div class="sub">Accedi con il nome utente (nome.cognome) e la password forniti dall'amministratore</div>
+  $('#app').innerHTML=`<div class="loginwrap"><form class="card" id="lf" autocomplete="off">${logoTag('logo')}<h1>App Caritas</h1><div class="sub">Accedi con il nome utente e la password forniti dall'amministratore</div>
    <div class="row"><label for="u">Nome utente (nome.cognome) o email</label><input id="u" type="text" autocapitalize="none" autocomplete="username" required></div>
    <div class="row"><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required></div>
    <div class="err" id="e"></div><button class="btn" style="width:100%">Accedi</button></form></div>`;
