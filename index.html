@@ -517,7 +517,7 @@ const S={
    F('consenso','Consenso / base applicabile verificata','check',{req:0}),F('info','Informazioni condivise','text'),F('esito','Esito','text',{list:1})],
   before(o){if(o.direzione==='Inviata'&&!o.consenso)return'Prima di segnalare a un ente esterno verifica il consenso o la base applicabile (spunta la casella).'}},
  riunioni:{title:'Riunioni Equipe',sing:'riunione',sort:'data',
-  fields:[F('data','Data','date',{req:1,def:'__today',list:1}),F('odg','Ordine del giorno','textarea',{list:1}),F('partecipanti','Partecipanti','text',{list:1}),F('verbale','Sintesi / criticità emerse','textarea')]},
+  fields:[F('titolo','Titolo (facoltativo)','text',{list:1}),F('data','Data','date',{req:1,def:'__today',list:1}),F('odg','Ordine del giorno','textarea',{list:1}),F('partecipanti','Partecipanti','text',{list:1}),F('verbale','Sintesi / criticità emerse','textarea')]},
  azioni:{title:'Decisioni e azioni',sing:'azione',sort:'scadenza',asc:1,
   fields:[F('riunione','Riunione','ref',{ref:'riunioni',list:1}),F('decisione','Decisione / azione','text',{req:1,list:1}),F('responsabile','Responsabile','text',{list:1}),F('scadenza','Scadenza','date',{list:1}),F('stato','Stato','select',{o:OPT.azstato,def:'Aperta',list:1}),F('criticita','Criticità','text')]}
 };
@@ -1093,7 +1093,7 @@ function openRecord(coll,id,prefill,after){
         const result=coll==='movimenti'?await saveWarehouseMovement(obj):await savePackage(id,obj);
         if(result.error)return result.error;
         rec=result.record;
-      }else if(coll==='eventi')rec=await saveCalendarEvent(old,obj);
+      }else if(calendarActivityTypes[coll])rec=await saveCalendarActivity(coll,old,obj);
       else if(old){DB.update(coll,id,obj);rec=DB.get(coll,id)}else rec=DB.add(coll,obj);
       if(sc.after)sc.after(rec,old);
       if(bookNext&&schedule)openFollowUpBooking(rec);
@@ -1231,11 +1231,11 @@ function renderSection(host,coll,ro){
     else if(t.dataset.d!==undefined&&coll==='colloqui')deleteInterview(id);
     else if(t.dataset.d!==undefined){UI.confirm('Questa operazione non può essere annullata.',{title:'Eliminare questo elemento?',ok:'Elimina',danger:true}).then(async y=>{
       if(!y)return;
-      if(['persone','appuntamenti','eventi'].includes(coll)){
+      if(['persone','appuntamenti'].includes(coll)||calendarActivityTypes[coll]){
         try{
           const batch=writeBatch(fs);
           batch.delete(doc(fs,coll,id));
-          batch.delete(coll==='persone'?doc(fs,'schedeAssistiti',id):coll==='eventi'?eventCalendarRef(id):calendarPublicRef(id));
+          batch.delete(coll==='persone'?doc(fs,'schedeAssistiti',id):calendarActivityTypes[coll]?calendarActivityRef(coll,id):calendarPublicRef(id));
           await batch.commit();
           Audit.log('elimina',coll,id);
         }catch(e){werr(e);return}
@@ -2576,7 +2576,7 @@ function renderCalendar(host,operatorsView=false){
   const monthKey=operatorsView?'operatorCalendarMonth':'calendarMonth';
   const month=state[monthKey]||current.slice(0,7);
   const byDay=new Map();
-  for(const record of (operatorsView?operatorCalendarRows():calendarRows()).slice().sort((a,b)=>(a.ora||'').localeCompare(b.ora||''))){
+  for(const record of (operatorsView?operatorCalendarRows():[...calendarRows(),...calendarActivityRows()]).slice().sort((a,b)=>(a.ora||'').localeCompare(b.ora||''))){
     if(!byDay.has(record.data))byDay.set(record.data,[]);
     byDay.get(record.data).push(record);
   }
@@ -2585,18 +2585,18 @@ function renderCalendar(host,operatorsView=false){
     <button class="btn ghost" data-today>Oggi</button>
     <button class="btn ghost" data-forward aria-label="Mese successivo">›</button>
     <h3>${esc(calendarMonth.format(asUtc(month+'-01')))}</h3>
-    ${operatorsView?(isStaffAdmin()?'<button class="btn ghost small" data-sync>Importa eventi esistenti</button>':''):
-      (role()==='admin'?'<button class="btn ghost small" data-sync>Importa appuntamenti esistenti</button>':'')}</div>
+    ${isStaffAdmin()?'<button class="btn ghost small" data-sync-activities>Importa attività esistenti</button>':''}
+    ${!operatorsView&&role()==='admin'?'<button class="btn ghost small" data-sync>Importa appuntamenti esistenti</button>':''}</div>
     ${operatorsView||canSeeCalendarDetails()?'':'<p>I nominativi e le azioni sono riservati ai ruoli abilitati all’agenda.</p>'}
     <div class="calendar-scroll"><div class="calendar-grid">
     ${['Lun','Mar','Mer','Gio','Ven','Sab','Dom'].map(d=>`<div class="calendar-weekday">${d}</div>`).join('')}
     ${monthDays(month).map(day=>{
       const list=byDay.get(day)||[];
       const feast=liturgy(day).celebration;
-      return `<button type="button" class="calendar-day${day.startsWith(month)?'':' other-month'}${day===current?' current-day':''}" data-day="${day}" aria-label="${esc(calendarDate.format(asUtc(day)))} · ${list.length} ${operatorsView?'voci':'appuntamenti'}">
+      return `<button type="button" class="calendar-day${day.startsWith(month)?'':' other-month'}${day===current?' current-day':''}" data-day="${day}" aria-label="${esc(calendarDate.format(asUtc(day)))} · ${list.length} ${list.length===1?'voce':'voci'}">
         <span class="calendar-number">${Number(day.slice(8))}</span>
         ${feast?`<span class="calendar-feast">${esc(feast)}</span>`:''}
-        ${list.slice(0,3).map(a=>`<span class="calendar-event${appointmentCancelled(a)?' cancelled':a.kind==='evento'?' operator-event':''}">${esc(a.ora||'')} ${esc(operatorsView?(a.kind==='evento'?'Evento · ':'')+a.title:appointmentName(a))}</span>`).join('')}
+        ${list.slice(0,3).map(a=>`<span class="calendar-event${appointmentCancelled(a)?' cancelled':a.kind==='attivita'?' operator-event':''}">${esc(a.ora||'')} ${esc(a.kind==='attivita'?a.detail+' · '+a.title:operatorsView?a.title:appointmentName(a))}</span>`).join('')}
         ${list.length>3?`<span class="calendar-more">+${list.length-3} altri</span>`:''}</button>`;
     }).join('')}</div></div><p class="calendar-caption">Principali ricorrenze del rito romano</p>`;
   const navigate=value=>{state[monthKey]=value;renderCalendar(host,operatorsView)};
@@ -2604,11 +2604,16 @@ function renderCalendar(host,operatorsView=false){
   $('[data-forward]',host).onclick=()=>navigate(shiftMonth(month,1));
   $('[data-today]',host).onclick=()=>navigate(current.slice(0,7));
   $$('[data-day]',host).forEach(button=>button.onclick=()=>operatorsView?openOperatorDay(button.dataset.day):openCalendarDay(button.dataset.day));
+  const activitySync=$('[data-sync-activities]',host);
+  if(activitySync)activitySync.onclick=async()=>{
+    activitySync.disabled=true;
+    try{const total=await syncCalendarActivities();toast(total?'Attività aggiornate nei calendari: '+total:'Le attività sono già sincronizzate.')}
+    catch(error){werr(error)}finally{activitySync.disabled=false}
+  };
   const sync=$('[data-sync]',host);
   if(sync)sync.onclick=async()=>{
     sync.disabled=true;
     try{
-      if(operatorsView){await syncCalendarEvents();toast('Eventi esistenti importati');return}
       const appointments=rowsFrom(await getDocsFromServer(collection(fs,'appuntamenti')));
       const shared=new Set(rowsFrom(await getDocsFromServer(collection(fs,'calendarioAppuntamenti'))).map(a=>a.id));
       for(const appointment of appointments){
@@ -2625,11 +2630,12 @@ function renderCalendar(host,operatorsView=false){
 }
 
 function openCalendarDay(day){
+  const activities=calendarActivityRows().filter(a=>a.data===day);
   const entries=calendarRows().filter(a=>a.data===day).sort((a,b)=>(a.ora||'').localeCompare(b.ora||''));
   const info=liturgy(day);
   const ov=modal(`<h3>${esc(calendarDate.format(asUtc(day)))}</h3>
     <p>${esc([info.season,info.celebration].filter(Boolean).join(' · '))}</p>
-    <div class="calendar-list">${entries.map(a=>`<button class="btn ghost" data-appointment="${esc(a.id)}">${esc(a.ora||'Ora da definire')} · ${esc(appointmentName(a))}${appointmentCancelled(a)?' · Annullato':''}</button>`).join('')||'<p>Nessun appuntamento.</p>'}</div>`,true);
+    <div class="calendar-list">${activities.map(a=>`<div class="panel"><strong>${esc(a.title)}</strong><br>${esc(a.detail)}</div>`).join('')}${entries.map(a=>`<button class="btn ghost" data-appointment="${esc(a.id)}">${esc(a.ora||'Ora da definire')} · ${esc(appointmentName(a))}${appointmentCancelled(a)?' · Annullato':''}</button>`).join('')||(activities.length?'':'<p>Nessuna voce in calendario.</p>')}</div>`,true);
   $$('[data-appointment]',ov).forEach(button=>button.onclick=()=>{ov.remove();openCalendarAppointment(day,button.dataset.appointment)});
 }
 
@@ -2654,42 +2660,78 @@ function operatorCalendarRows(){
     data:w.data,ora:w.inizio,kind:'fascia', title:label('utenti',w.volontario),
     detail:`${w.inizio}–${w.fine} · ${ROLES[w.tipologia]?.l||w.tipologia}`,
   }));
-  const events=new Map(DB.all('eventiCalendario').map(e=>[e.id,e]));
-  for(const event of DB.all('eventi'))events.set(event.id,event);
-  return [...shifts,...[...events.values()].map(e=>({data:e.data,ora:'',kind:'evento',title:e.titolo,detail:'Evento'}))];
+  return [...shifts,...calendarActivityRows()];
 }
-const eventCalendarRef=id=>doc(fs,'eventiCalendario',id);
-const eventCalendarEntry=event=>({data:event.data,titolo:event.titolo});
-async function saveCalendarEvent(old,obj){
-  const ref=old?doc(fs,'eventi',old.id):doc(collection(fs,'eventi'));
+const calendarActivityTypes={eventi:'Evento',formazione:'Formazione',riunioni:'Riunione',turni:'Turno'};
+function calendarActivityId(type,id){return type==='eventi'?id:type+'_'+id}
+const calendarActivityRef=(type,id)=>doc(fs,'eventiCalendario',calendarActivityId(type,id));
+function calendarActivityEntry(type,id,record){
+  if(type==='eventi')return {data:record.data,titolo:record.titolo};
+  const title=type==='turni'?(record.attivita||'Turno volontari'):
+    type==='riunioni'?(record.titolo||'Riunione di équipe'):record.titolo;
+  return {data:record.data,titolo:title,origine:type,origineId:id};
+}
+function calendarActivityRows(){
+  const entries=new Map(DB.all('eventiCalendario').map(row=>[row.id,row]));
+  for(const type of Object.keys(calendarActivityTypes)){
+    for(const record of DB.all(type)){
+      const id=calendarActivityId(type,record.id);
+      if(!record.data||(type==='turni'&&record.stato==='Assente')){entries.delete(id);continue}
+      entries.set(id,calendarActivityEntry(type,record.id,record));
+    }
+  }
+  return [...entries.values()].filter(row=>row.data&&row.titolo)
+    .map(row=>({data:row.data,ora:'',kind:'attivita',title:row.titolo,detail:calendarActivityTypes[row.origine||'eventi']}));
+}
+async function saveCalendarActivity(type,old,obj){
+  const ref=old?doc(fs,type,old.id):doc(collection(fs,type));
   const stamp=new Date().toISOString();
   const next=old?{...old,...obj,modificatoIl:stamp,modificatoDa:Auth.user.username}:
     {...obj,id:ref.id,creatoIl:stamp,creatoDa:Auth.user.username};
   const batch=writeBatch(fs);
   if(old)batch.update(ref,{...obj,modificatoIl:stamp,modificatoDa:Auth.user.username});else batch.set(ref,next);
-  batch.set(eventCalendarRef(ref.id),eventCalendarEntry(next));
+  const projection=calendarActivityRef(type,ref.id);
+  if(type==='turni'&&next.stato==='Assente')batch.delete(projection);
+  else batch.set(projection,calendarActivityEntry(type,ref.id,next));
   await batch.commit();
-  Audit.log(old?'modifica':'crea','eventi',ref.id);
+  Audit.log(old?'modifica':'crea',type,ref.id);
   return next;
 }
-async function syncCalendarEvents(){
-  const events=rowsFrom(await getDocsFromServer(collection(fs,'eventi')));
-  const visible=new Set(rowsFrom(await getDocsFromServer(collection(fs,'eventiCalendario'))).map(e=>e.id));
-  for(const event of events){
-    if(visible.has(event.id)||!event.data||!event.titolo)continue;
-    await runTransaction(fs,async tx=>{
-      const source=await tx.get(doc(fs,'eventi',event.id));
-      const target=await tx.get(eventCalendarRef(event.id));
-      if(source.exists()&&!target.exists())tx.set(eventCalendarRef(event.id),eventCalendarEntry(source.data()));
-    });
+async function syncCalendarActivities(){
+  const types=Object.keys(calendarActivityTypes);
+  const [shared,...sources]=await Promise.all([getDocsFromServer(collection(fs,'eventiCalendario')),
+    ...types.map(type=>getDocsFromServer(collection(fs,type)))]);
+  const published=new Map(rowsFrom(shared).map(row=>[row.id,row]));
+  let updated=0;
+  for(const [index,snapshot] of sources.entries()){
+    const type=types[index];
+    for(const item of snapshot.docs){
+      const entry=calendarActivityEntry(type,item.id,item.data());
+      const previous=published.get(calendarActivityId(type,item.id));
+      const hidden=!entry.data||!entry.titolo||(type==='turni'&&item.data().stato==='Assente');
+      if(hidden&&!previous||!hidden&&previous&&Object.entries(entry).every(([key,value])=>previous[key]===value))continue;
+      const changed=await runTransaction(fs,async tx=>{
+        const current=await tx.get(item.ref);
+        if(!current.exists())return false;
+        const row=current.data();
+        const value=calendarActivityEntry(type,item.id,row);
+        if(!value.data||!value.titolo)return false;
+        const target=calendarActivityRef(type,item.id);
+        if(type==='turni'&&row.stato==='Assente')tx.delete(target);
+        else tx.set(target,value);
+        return true;
+      });
+      if(changed)updated++;
+    }
   }
+  return updated;
 }
 function openOperatorDay(day){
   const entries=operatorCalendarRows().filter(a=>a.data===day).sort((a,b)=>a.ora.localeCompare(b.ora));
   const info=liturgy(day);
   modal(`<h3>${esc(calendarDate.format(asUtc(day)))}</h3>
     <p>${esc([info.season,info.celebration].filter(Boolean).join(' · '))}</p>
-    <ul class="tl">${entries.map(a=>`<li><strong>${esc(a.title)}</strong><br>${esc(a.detail)}</li>`).join('')||'<li>Nessuna disponibilità o evento.</li>'}</ul>`,true);
+    <ul class="tl">${entries.map(a=>`<li><strong>${esc(a.title)}</strong><br>${esc(a.detail)}</li>`).join('')||'<li>Nessuna disponibilità o attività.</li>'}</ul>`,true);
 }
 
 function assignedTasks(kind){
